@@ -1,0 +1,30 @@
+# FusionMap config.
+
+[Pipboy]
+# Experimental map inside the Pip-Boy, with native pan and zoom controls.
+Enabled = true
+# What M (or holding Start on a controller) opens: "fullscreen" for the full-screen map, "pipboy" to raise the
+# arm and show the map on the Pip-Boy while the game keeps running (in power armor, the open gauntlet with the map
+# floating above the palm), "standard" to leave M to the game's own Pip-Boy map key (holding Start still opens the
+# full-screen map). Map Options -> Gameplay overrides this.
+MOpens = "fullscreen"
+
+[Debug]
+# Default for Map Options -> Show debug toggles; a saved UI choice overrides this.
+# true also enables detailed marker logging.
+ShowDebugToggles = false
+
+[LiveMap]
+# Worlds without a map image (converted Skyrim and Starfield) show the live world from above, the way Skyrim's
+# map does: the game draws its whole-world LOD with the current weather. The map's Live style shows every world
+# this way. false turns both off and keeps the offline terrain render.
+Enabled = true
+# Camera tilt in degrees below the horizon (15 to 89; 89 is nearly top-down).
+Pitch = 50
+# The closest the camera comes to the ground at full zoom, in game units.
+MinHeight = 20000
+
+[Discovery]
+# We show icons as being close on the map, like fo76
+SightRadius = 10000
+DiscoverRadius = 2000

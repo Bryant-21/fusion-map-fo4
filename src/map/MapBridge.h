@@ -1,0 +1,160 @@
+#pragma once
+#include "pch.h"
+#include <nlohmann/json_fwd.hpp>
+#include <set>
+#include <unordered_map>
+#include <chrono>
+#include "map/MapPackLoader.h"
+#include "map/TravelCost.h"
+#include "fusionframework/TalesMapContract.h"
+
+namespace fo76mm {
+    class MapBridge {
+    public:
+        static MapBridge& Get();
+        static MapBridge& Displayed();
+
+        // Called at kGameDataReady.
+        void Install();
+        static std::unordered_map<std::string, void (*)(const char*)> NativeHandlers();
+        void Emit(const char* name, std::string_view payload);
+
+        bool IsOpen() const { return open_; }
+        // The world the live map may draw `pack` in: the open full-screen map shows that drawn pack and the
+        // player stands outdoors, with no loading screen up.
+        RE::TESWorldSpace* LiveWorld(const std::string& pack) const;
+        // Map Options -> M opens: the realtime Pip-Boy glance instead of the full-screen map.
+        bool OpensPipboy() const { return opensPipboy_; }
+        // Map Options -> M opens: the game's own Pip-Boy, on its MAP page.
+        bool OpensStandardPipboy() const { return opensStandardPipboy_; }
+        // The Pip-Boy's MAP tab shows the same map; its UI requests count as an open map until the Pip-Boy closes.
+        bool PreparePipboyMap();
+        void ClosePipboyMap();
+        void RefreshSettings();
+        void UpdateHudMap(bool refreshWorld = false);
+        void ToggleInteriorMap();
+
+        void Toggle();
+        void Close();
+
+        bool BeginNukeTargetSelection(float radius);
+        std::uint32_t NukeTargetSelectionState() const { return nukeTargetState_; }
+        float NukeTargetWorldX() const { return nukeTargetWorldX_; }
+        float NukeTargetWorldY() const { return nukeTargetWorldY_; }
+        std::uint32_t NukeTargetWorldID() const { return nukeTargetWorld_; }
+        void ResetNukeTargetSelection();
+        void ConfirmNukeTarget(double px, double py);
+        void CancelNukeTargetSelection();
+        bool SetNukeMapData(RE::TESWorldSpace* world, const char* json);
+        bool SetEventMapData(RE::TESQuest* quest, const char* json);
+        void ClearSession();
+        void RefreshActivities();
+        void SetQuestTracked(std::uint32_t formID, bool tracked);
+        void LaunchMission(const std::string& kind, int choice);
+        void PhotoGallery(const std::string& request);
+        void Input(const char* action, double x = 0, double y = 0);
+        void CycleWorld(int direction, const std::string& expectedWorld);
+        void CenterPlayer();
+        std::uint32_t ActivateNukeLayer(RE::TESObjectREFR* center, float radius);
+
+        // Tales respawn: the map shows the choices (opening itself if needed) and answers through `reply`.
+        bool BeginRespawnSelection(std::uint32_t sequence, std::uint32_t world, const nlohmann::json& choices,
+                                   const nlohmann::json& labels, fusionframework::tales_map::ReplyFn reply);
+        void EndRespawnSelection(std::uint32_t sequence);
+        void Respawn(const std::string& request);   // UI: {"op":"select","id":N} or {"op":"cancel"}
+
+        // Gated on discovery unless ftAll; `interior` travels to the marker's linked interior arrival point.
+        // Marshals to the game thread.
+        void Travel(std::uint32_t objid, bool ftAll, const std::string& expectedWorld, bool interior,
+            std::uint32_t request, std::uint32_t quote, bool previewOnly = false);
+
+        // px, py are map pixels.
+        void AddWaypoint(double px, double py);
+        void ClearWaypoint();
+        void EditPin(const std::string& json);
+        void SetMapPreferences(const std::string& json);
+        void SampleTrail();
+        void ClearTrail(const std::string& json);
+
+        // UI requests, already on the game thread.
+        void OnCloseRequested();
+
+        // Marshals to the game thread.
+        void OnLoadingDone();
+
+    private:
+        explicit MapBridge(bool hud = false) : hud_(hud) {}
+        static MapBridge& HudBridge();
+        bool hud_ = false, interiorView_ = false;
+        std::uint32_t interiorCell_ = 0;
+        MapPack interiorPack_;
+        std::chrono::steady_clock::time_point nextHudActors_, nextHudQuests_;
+        nlohmann::json InteriorMarkers();
+        void Open();
+        bool Active() const { return open_ || pipboy_; }
+        // Closes whichever map is showing before the game takes over (travel, missions, photo mode).
+        void LeaveMap();
+        bool ShowWorld(const MapPack* world);
+        void PushStatus();
+        void PushMapPrefetch(const MapPack& w);
+        void PushWorld(const MapPack& w);
+        void PushPlayer();
+        void PushAccent();
+        void PushConfig();
+        void PushDiscovery();
+        void PushWaypoint();
+        void PushPins();
+        void PushTrail();
+        void PushFog();
+        void PushMapPreferences();
+        void PushNukeTargeting();
+        RE::TESWorldSpace* NukeSelectionWorld() const;
+        void PushMapOverlays();
+        nlohmann::json EnumerateActivities(nlohmann::json& markers);
+        nlohmann::json AppendObjectiveAreas(nlohmann::json& entries, nlohmann::json& markers);
+        nlohmann::json EnumerateNearbyActors();
+
+        // Frame uses the precomputed affine, Mnam builds one from the worldspace's WORLD_MAP_DATA cell box, Survey
+        // uses the survey transform.
+        bool ResolveTransform(const MapPack* w);
+
+        // Affine-mode packs only.
+        nlohmann::json EnumerateMarkers(const MapPack& w);
+        nlohmann::json EnumerateWorkshops();
+        nlohmann::json EnumerateSupplyLines();
+
+        void WorldToPx(double wx, double wy, double& px, double& py) const;
+        void PxToWorld(double px, double py, double& wx, double& wy) const;
+
+        bool            open_{false};
+        bool            pipboy_{false};
+        const MapPack*  trailWorld_{nullptr};
+        const MapPack*  fogWorld_{nullptr};
+        std::uint64_t fogRevision_{};
+        std::uint64_t   trailRevision_{0};
+        bool            gamepadInput_{false};
+        bool            fastTravelAllowedAtOpen_{false};
+        std::uint32_t   nukeTargetState_{0};
+        std::uint32_t   nukeTargetWorld_{0};
+        float           nukeTargetRadius_{0.0F};
+        float           nukeTargetWorldX_{0.0F};
+        float           nukeTargetWorldY_{0.0F};
+        const MapPack*  world_{nullptr};
+        maptf::Affine   affine_{};  // unused for Survey
+        bool            surveyActive_{false};
+        std::string     lastActivities_;
+        std::set<std::uint32_t> activityQuests_;
+        std::unordered_map<std::uint32_t, std::string> nukeMapData_;
+        std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::string>> eventMapData_;
+        bool paidTravel_{false};
+        bool opensPipboy_{false};
+        bool opensStandardPipboy_{false};
+        bool pausesGame_{true};
+        std::uint64_t travelSession_{};
+        travel_cost::Confirmation travelConfirmation_;
+        bool respawnActive_{false}, respawnOpenedMap_{false};
+        std::uint32_t respawnSequence_{0};
+        fusionframework::tales_map::ReplyFn respawnReply_{nullptr};
+        void ReplyRespawn(const char* op, const char* operation, std::optional<std::uint32_t> id = {});
+    };
+}
