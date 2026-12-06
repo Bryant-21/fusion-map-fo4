@@ -6,6 +6,7 @@ includes(path.join(fusionframework_dir, "xmake.lua"))
 set_project("FusionMap")
 set_version("1.4.0")
 set_languages("c++23")
+set_encodings("utf-8")
 set_warnings("allextra")
 
 add_rules("mode.debug", "mode.releasedbg")
