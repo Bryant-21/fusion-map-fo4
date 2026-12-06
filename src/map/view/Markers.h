@@ -27,7 +27,7 @@ namespace fo76mm::view {
         std::string interior;  // name of the interior travel point, empty for exterior markers
         std::string favoriteKey, destination, activity, pinCategory;
         std::string locationCategory;
-        bool hostile = false, companion = false, detected = false, dead = false;
+        bool hostile = false, companion = false, detected = false, dead = false, vendor = false;
         int level = 0, stars = 0;
         std::vector<std::size_t> members;  // clusters: indices into the source list
         bool mainQuest = false;
@@ -39,7 +39,7 @@ namespace fo76mm::view {
 
     struct ActorFilters {
         bool friendly = true, enemies = true, companions = true, legendaryOnly = false, detectedOnly = false;
-        bool corpses = true;
+        bool corpses = true, vendors = true;
     };
 
     struct VisibilityContext {
@@ -72,7 +72,7 @@ namespace fo76mm::view {
     double MarkerScreenSize(double viewportHeight, double worldMarkerScale, double relativeZoom);
     double ActorScreenSize(double viewportHeight);
     // Fusion UI's shared key for an actor, as the HUD compass and nameplates draw it.
-    std::string_view ActorIconKey(const Marker& m);
+    std::string_view ActorIconKey(const Marker& m, const ActorFilters& filters);
 
     std::string PinCategoryName(std::string_view category);
     std::string ActorDetails(const Marker& m);

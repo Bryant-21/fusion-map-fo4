@@ -27,6 +27,7 @@ namespace fo76mm::ui {
     struct UiState {
         view::View view;
         bool haveCentered = false;
+        float footerFit = 1.0F;  // the bottom bar's shrink to fit a narrow screen (style::FooterFit)
         // Live map: the world camera's projection while the game draws the world under the map (view.live points here).
         view::LiveProjection liveProjection;
         double liveGround = 0;                  // eased ground height under the screen centre

@@ -2463,6 +2463,12 @@ namespace fo76mm {
         if (!b21Rank && data) b21Rank = data->LookupForm<RE::ActorValueInfo>(0x000809, "B21_LegendaryStars.esl");
         auto* convertedRank = data ? data->LookupForm<RE::ActorValueInfo>(0x54EBCA, "SeventySix.esm") : nullptr;
         auto* companionFaction = data ? data->LookupForm<RE::TESFaction>(0x023C01, "Fallout4.esm") : nullptr;
+        // Actor::vendorFaction is filled only when barter is asked for, so test membership of every Vendor-flagged
+        // faction (FACT 0x4000, as TESFaction::GetVendorFaction reads it).
+        std::vector<RE::TESFaction*> vendorFactions;
+        if (data)
+            for (auto* faction : data->GetFormArray<RE::TESFaction>())
+                if (faction && (faction->data.flags & 0x4000)) vendorFactions.push_back(faction);
         for (const auto& handle : CompassActors()) {
             const auto reference = handle.get();
             auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
@@ -2484,7 +2490,8 @@ namespace fo76mm {
             markers.push_back({{"id", "npc" + std::to_string(actor->GetFormID())}, {"kind", "actor"},
                 {"name", name}, {"px", px}, {"py", py}, {"level", std::max(0, int(actor->GetLevel()))},
                 {"stars", stars}, {"dead", false}, {"hostile", actor->GetHostileToActor(player)}, {"ft", false},
-                {"companion", companionFaction && actor->IsInFaction(companionFaction)}, {"detected", true}});
+                {"companion", companionFaction && actor->IsInFaction(companionFaction)}, {"detected", true},
+                {"vendor", std::ranges::any_of(vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); })}});
         }
         std::sort(markers.begin(), markers.end(), [](const auto& a, const auto& b) { return a["id"] < b["id"]; });
         return markers;

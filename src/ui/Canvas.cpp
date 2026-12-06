@@ -754,8 +754,9 @@ namespace fo76mm::ui {
         return true;
     }
 
-    void DrawActorIcon(ImDrawList* list, const view::Marker& m, ImVec2 center, float size, const view::Palette& palette) {
-        DrawSharedIcon(list, view::ActorIconKey(m), center, size, palette);
+    void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
+                       const view::Palette& palette) {
+        DrawSharedIcon(list, view::ActorIconKey(m, filters), center, size, palette);
     }
 
     view::PaletteContext MakePaletteContext(const UiState& s, const MapState& model) {
@@ -791,7 +792,7 @@ namespace fo76mm::ui {
         vis.playerWorld = s.world ? s.world->playerWorld : true;
         vis.discovery = model.discovery.get();
         const auto& prefs = *model.preferences;
-        vis.actors = {prefs.friendly, prefs.enemies, prefs.companions, prefs.legendaryOnly, prefs.detectedOnly, prefs.corpses};
+        vis.actors = {prefs.friendly, prefs.enemies, prefs.companions, prefs.legendaryOnly, prefs.detectedOnly, prefs.corpses, prefs.vendors};
         vis.locationCategories = prefs.locationCategories;
         vis.doors = prefs.interiorDoors || !s.world || !s.world->id.starts_with("interior:");
         vis.isSupplyLocation = [&s](const view::Marker& m) {
@@ -904,7 +905,7 @@ namespace fo76mm::ui {
             }
             const auto palette = view::MarkerPalette(m, vis, paletteCtx);
             if (m.kind == view::MarkerKind::Actor) {
-                DrawActorIcon(list, m, c, actorSize * hoverScale, palette);
+                DrawActorIcon(list, m, vis.actors, c, actorSize * hoverScale, palette);
                 continue;
             }
             if (IsObjective(m) && !objectives.Contains(c)) continue;  // its edge arrow shows instead

@@ -41,7 +41,8 @@ namespace fo76mm::ui {
     void DrawChrome(MapClient& client, const fusionui::FrameContext& frame);
 
     view::Viewport ViewportOf(const fusionui::FrameContext& frame);
-    void DrawActorIcon(ImDrawList* list, const view::Marker& m, ImVec2 center, float size, const view::Palette& palette);
+    void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
+                       const view::Palette& palette);
     // Pins and activity/quest shapes; other symbols come from the icon atlas.
     bool DrawBuiltinIcon(ImDrawList* list, std::string_view sym, ImVec2 center, float size, float alpha = 1.0F,
                          std::string_view colorblindPalette = "off", bool tracked = true, bool mainQuest = false);

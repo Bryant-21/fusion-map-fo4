@@ -58,4 +58,10 @@ namespace fo76mm::ui::style {
         }
         return out;
     }
+
+    // The bottom bar's row drawn at `fit` measured `used` against `room`: the next frame's fit fills the room, never past
+    // full size. Its fixed-size parts (padding, square zoom buttons) make it settle over a few frames.
+    inline float FooterFit(float fit, float room, float used) {
+        return used > 0 && room > 0 ? std::clamp(fit * room / used, 0.5F, 1.0F) : 1.0F;
+    }
 }

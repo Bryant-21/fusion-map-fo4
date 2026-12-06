@@ -80,7 +80,7 @@ namespace fo76mm {
     }
 
     struct PreferencesState {
-        bool friendly = true, enemies = true, companions = true, corpses = true, legendaryOnly = false, detectedOnly = false,
+        bool friendly = true, enemies = true, companions = true, corpses = true, vendors = true, legendaryOnly = false, detectedOnly = false,
              alternateColors = false, clusters = true, legend = false, questMarkerPreview = true, paidTravel = false,
              travelFromAllInteriors = false, survivalFastTravel = false, arrowQuestNames = false;
         double actorRadius = 8192, textScale = 1.0;

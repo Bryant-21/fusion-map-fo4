@@ -4,7 +4,7 @@ fusionframework_dir = os.getenv("FUSIONFRAMEWORK_DIR") or "extern/fusion-framewo
 includes(path.join(fusionframework_dir, "xmake.lua"))
 
 set_project("FusionMap")
-set_version("1.3.0")
+set_version("1.4.0")
 set_languages("c++23")
 set_warnings("allextra")
 
