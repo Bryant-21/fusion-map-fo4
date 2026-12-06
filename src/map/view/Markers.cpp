@@ -278,7 +278,7 @@ namespace fo76mm::view {
             Marker cluster;
             cluster.id = "cluster:" + first.id;
             cluster.kind = MarkerKind::Cluster;
-            cluster.name = std::to_string(group.members.size()) + " locations \xC2\xB7 Select to expand";
+            cluster.name = i18n::Format("{} locations \xC2\xB7 Select to expand", group.members.size());
             cluster.px = first.px;
             cluster.py = first.py;
             cluster.members = std::move(group.members);
