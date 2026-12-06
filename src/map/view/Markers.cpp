@@ -14,6 +14,7 @@ namespace fo76mm::view {
     namespace {
         bool IsActor(const Marker& m) { return m.kind == MarkerKind::Actor; }
         bool IsPin(const Marker& m) { return m.kind == MarkerKind::Pin; }
+        bool IsFriendlyVendor(const Marker& m) { return m.vendor && !m.hostile && !m.companion; }
 
         std::optional<std::uint32_t> ParseHexPrefix(std::string_view id) {
             std::uint64_t value = 0;
@@ -76,7 +77,8 @@ namespace fo76mm::view {
             const auto& f = ctx.actors;
             if (m.dead) return ctx.layers.actors && ctx.playerWorld && f.corpses && (!f.legendaryOnly || m.stars > 0);
             return ctx.layers.actors && ctx.playerWorld &&
-                   (m.companion ? f.companions : m.hostile ? f.enemies : f.friendly) && (!f.legendaryOnly || m.stars > 0) &&
+                   ((f.vendors && IsFriendlyVendor(m)) || (m.companion ? f.companions : m.hostile ? f.enemies : f.friendly)) &&
+                   (!f.legendaryOnly || m.stars > 0) &&
                    (!f.detectedOnly || m.detected);
         }
         if (IsPin(m)) return !ctx.nukeTargeting;
@@ -112,9 +114,11 @@ namespace fo76mm::view {
         return std::max(16.0, std::min(26.0, std::round(viewportHeight * 0.02)));
     }
 
-    std::string_view ActorIconKey(const Marker& m) {
+    std::string_view ActorIconKey(const Marker& m, const ActorFilters& filters) {
         if (m.dead) return "hud.enemy.skull";
         if (m.companion) return "compass.teammate";
+        // Fusion UI's only store icon; each game style draws its own shop art for it.
+        if (filters.vendors && IsFriendlyVendor(m)) return "compass.vendor.legendary";
         if (m.stars > 0) return "hud.enemy.legendary";
         return "compass.enemy";
     }
@@ -152,7 +156,8 @@ namespace fo76mm::view {
     std::string ActorDetails(const Marker& m) {
         std::string text = i18n::Format("Level {}", m.level);
         if (m.dead) text = i18n::Text("Unlooted corpse") + " \xC2\xB7 " + text;
-        else text += std::string(" \xC2\xB7 ") + (m.hostile ? i18n::Text("Hostile") : i18n::Text("Friendly / neutral"));
+        else text += std::string(" \xC2\xB7 ") + (m.hostile ? i18n::Text("Hostile") : IsFriendlyVendor(m) ? i18n::Text("Vendor") :
+                                                  i18n::Text("Friendly / neutral"));
         if (m.stars > 0) {
             text += " \xC2\xB7 ";
             for (int i = 0; i < m.stars; ++i) text += "\xE2\x98\x85";

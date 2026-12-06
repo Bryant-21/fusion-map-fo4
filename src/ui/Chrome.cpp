@@ -334,19 +334,19 @@ namespace fo76mm::ui {
             const float px = Px(f);
             const auto vp = ViewportOf(f);
             const auto& fonts = theme::Fonts();
-            const float height = BottomBarHeight(), padY = Text(12);
+            const float height = BottomBarHeight(), padY = Text(12), fit = s.footerFit;
             // Whole-pixel top, and a little past the screen bottom, so no sliver of map shows under the bar.
             const float top = std::floor(f.height - height);
             ImGui::SetNextWindowPos({0, top});
             ImGui::SetNextWindowSize({f.width, f.height - top + 2});
             ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::PanelFill());
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {40 * px, padY});
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12 * px, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12 * px * fit, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
             if (ImGui::Begin("##bottomBar", nullptr, kBarFlags & ~ImGuiWindowFlags_AlwaysAutoResize)) {
                 auto* list = ImGui::GetWindowDrawList();
                 list->AddLine({0, top}, {f.width, top}, theme::Edge());
-                ImGui::PushFont(fonts.regular, Text(18));
+                ImGui::PushFont(fonts.regular, Text(18) * fit);
                 const ImVec2 size{0, height - 2 * padY};
                 const bool nuke = model.nuke->active, frozen = nuke && s.nukeCandidate.has_value();
                 const auto focusFirst = [&s] {
@@ -382,7 +382,7 @@ namespace fo76mm::ui {
                     }
                     ImGui::SameLine();
                     if (model.activities->dailyOps.present) {
-                        if (TwoLineButton(i18n::Text("Daily Ops").c_str(), DailyOpsRewardStatus(model), Text(12), size.y)) OpenMissions(s, model, "dailyOps");
+                        if (TwoLineButton(i18n::Text("Daily Ops").c_str(), DailyOpsRewardStatus(model), Text(12) * fit, size.y)) OpenMissions(s, model, "dailyOps");
                         ImGui::SameLine();
                     }
                     if (model.activities->expeditions.present) {
@@ -390,7 +390,7 @@ namespace fo76mm::ui {
                         ImGui::SameLine();
                     }
                     if (model.activities->challengesAvailable) {
-                        if (TwoLineButton(i18n::Text("Challenges").c_str(), model.activities->challengesSummary, Text(14), size.y)) Native("fullScreenMapChallenges");
+                        if (TwoLineButton(i18n::Text("Challenges").c_str(), model.activities->challengesSummary, Text(14) * fit, size.y)) Native("fullScreenMapChallenges");
                         ImGui::SameLine();
                     }
                     if (s.galleryAvailable) {
@@ -419,17 +419,23 @@ namespace fo76mm::ui {
                 // The Pip-Boy zooms with the right stick and keeps LB / RB.
                 const auto zoomOutPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_LB | fusionui::kit::kPadGlyphOnly;
                 const auto zoomInPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_RB | fusionui::kit::kPadGlyphOnly;
-                if (theme::Button("\xE2\x88\x92##zoomout", {size.y, size.y}, !frozen, zoomOutPad))
+                if (theme::Button("\xE2\x88\x92##zoomout", {size.y * fit, size.y}, !frozen, zoomOutPad))
                     view::ZoomAt(s.view, 1 / 1.3, vp.width / 2, vp.height / 2, vp, s.world->mapW, s.world->mapH);
                 ImGui::SameLine();
-                if (theme::Button("+##zoomin", {size.y, size.y}, !frozen, zoomInPad))
+                if (theme::Button("+##zoomin", {size.y * fit, size.y}, !frozen, zoomInPad))
                     view::ZoomAt(s.view, 1.3, vp.width / 2, vp.height / 2, vp, s.world->mapW, s.world->mapH);
+                const float buttonsRight = ImGui::GetItemRectMax().x;
 
                 using P = fusionui::kit::Prompt;
                 const auto device = static_cast<std::uint32_t>(f.device);
-                ImGui::PushFont(fonts.regular, Text(16));
+                ImGui::PushFont(fonts.regular, Text(16) * fit);
                 const ImVec2 anchor{f.width - 40 * px, f.height - (height - ImGui::GetTextLineHeight()) / 2};
                 const bool pad = f.device == fusionui::Device::Gamepad;
+                float promptsWidth = 0;
+                const auto promptBar = [&](std::span<const P> prompts) {
+                    fusionui::kit::PromptBar(prompts, device, anchor);
+                    promptsWidth = fusionui::kit::PromptBarWidth(prompts, device);
+                };
                 if (pipboy) {
                     // DrawPipboyHints replaces these prompts.
                 } else if (nuke) {
@@ -438,14 +444,14 @@ namespace fo76mm::ui {
                     const auto secondary = chosen ? i18n::Text("Choose again") : i18n::Text("Cancel");
                     const std::array aim{P{FUSIONUI_PAD_A, chosen ? "Enter" : "Click", primary.c_str()},
                                          P{FUSIONUI_PAD_B, "Esc", secondary.c_str()}};
-                    fusionui::kit::PromptBar(aim, device, anchor);
+                    promptBar(aim);
                 } else if (pad) {
                     const auto select = i18n::Text("Select"), back = i18n::Text("Back"), cursor = i18n::Text("Cursor"),
                                pan = i18n::Text("Pan"), navigate = i18n::Text("Navigate");
                     const std::array gamepad{P{FUSIONUI_PAD_A, "", select.c_str()}, P{FUSIONUI_PAD_B, "", back.c_str()},
                                              P{FUSIONUI_PAD_RS, "", cursor.c_str()}, P{FUSIONUI_PAD_LS, "", pan.c_str()},
                                              P{FUSIONUI_PAD_DPAD_UP, "", navigate.c_str()}};
-                    fusionui::kit::PromptBar(gamepad, device, anchor);
+                    promptBar(gamepad);
                 } else {
                     const auto drag = i18n::Text("Drag"), pan = i18n::Text("Pan"), scroll = i18n::Text("Scroll"),
                                zoom = i18n::Text("Zoom"), maps = i18n::Text("Maps"), back = i18n::Text("Back");
@@ -453,8 +459,11 @@ namespace fo76mm::ui {
                                               P{fusionui::kit::kNoPad, scroll.c_str(), zoom.c_str()},
                                               P{fusionui::kit::kNoPad, "\xE2\x86\x90 \xE2\x86\x92", maps.c_str()},
                                               P{fusionui::kit::kNoPad, "Esc", back.c_str()}};
-                    fusionui::kit::PromptBar(keyboard, device, anchor);
+                    promptBar(keyboard);
                 }
+                // The row never wraps: on a narrow screen (1280x800, 4:3) it shrinks until the buttons and prompts fit.
+                const float room = anchor.x - 40 * px, used = buttonsRight - 40 * px + (promptsWidth > 0 ? 22 * px + promptsWidth : 0);
+                s.footerFit = style::FooterFit(fit, room, used);
                 ImGui::PopFont();
                 ImGui::PopFont();
             }

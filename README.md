@@ -208,7 +208,7 @@ invalid value reads as the default. Edit the file only with the game closed.
 
 **Nearby NPCs**
 
-* Actor filters (`Preferences.friendly = true`, `enemies = true`, `companions = true`, `corpses = true`, `legendaryOnly = false`) - Which compass actors show.
+* Actor filters (`Preferences.friendly = true`, `enemies = true`, `companions = true`, `corpses = true`, `vendors = true`, `legendaryOnly = false`) - Which compass actors show. `vendors` draws friendly vendors with a store icon, even with `friendly` off.
 * Not in the menu (`Preferences.actorRadius = 8192`, `detectedOnly = false`) - Search radius for nearby actors in game units (4096 to 16384) and whether only actors that detected you show.
 
 **Gameplay**

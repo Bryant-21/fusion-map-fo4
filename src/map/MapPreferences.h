@@ -22,7 +22,7 @@ namespace fo76mm {
 
     inline nlohmann::json NormalizeMapPreferences(const nlohmann::json& source) {
         nlohmann::json result{{"friendly", true}, {"enemies", true}, {"companions", true},
-            {"corpses", true},
+            {"corpses", true}, {"vendors", true},
             {"legendaryOnly", false}, {"detectedOnly", false}, {"actorRadius", 8192},
             {"textSize", 1.0}, {"alternateColors", false}, {"clusters", true}, {"legend", false},
             {"questMarkerPreview", true}, {"paidTravel", false}, {"travelFromAllInteriors", false}, {"survivalFastTravel", false}, {"arrowQuestNames", false}, {"colorblindPalette", "off"},

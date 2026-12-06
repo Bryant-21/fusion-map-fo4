@@ -64,6 +64,7 @@ namespace fo76mm {
             m.mainQuest = Bool(j, "mainQuest", false);
             m.hostile = Bool(j, "hostile", false);
             m.companion = Bool(j, "companion", false);
+            m.vendor = Bool(j, "vendor", false);
             m.detected = Bool(j, "detected", false);
             m.dead = Bool(j, "dead", false);
             m.level = static_cast<int>(Num(j, "level", 0));
@@ -397,6 +398,7 @@ namespace fo76mm {
             p->enemies = Bool(j, "enemies", p->enemies);
             p->companions = Bool(j, "companions", p->companions);
             p->corpses = Bool(j, "corpses", p->corpses);
+            p->vendors = Bool(j, "vendors", p->vendors);
             p->legendaryOnly = Bool(j, "legendaryOnly", p->legendaryOnly);
             p->detectedOnly = Bool(j, "detectedOnly", p->detectedOnly);
             p->alternateColors = Bool(j, "alternateColors", p->alternateColors);

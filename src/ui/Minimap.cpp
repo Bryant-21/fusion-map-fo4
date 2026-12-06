@@ -107,7 +107,7 @@ namespace fo76mm::ui {
             const auto palette = view::MarkerPalette(marker, visibility, context);
             const auto color = Color(palette.bright);
             if (marker.kind == view::MarkerKind::Actor) {
-                DrawActorIcon(list, marker, at, size * 0.6F, palette);
+                DrawActorIcon(list, marker, visibility.actors, at, size * 0.6F, palette);
                 return;
             }
             if (DrawBuiltinIcon(list, marker.sym, at, size, 1, context.colorblindPalette, marker.tracked, marker.mainQuest)) return;

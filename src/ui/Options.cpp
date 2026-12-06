@@ -261,6 +261,7 @@ namespace fo76mm::ui {
                                                           {"enemies", p.enemies},
                                                           {"companions", p.companions},
                                                           {"corpses", p.corpses},
+                                                          {"vendors", p.vendors},
                                                           {"legendaryOnly", p.legendaryOnly},
                                                           {"detectedOnly", p.detectedOnly},
                                                           {"actorRadius", p.actorRadius},
@@ -838,6 +839,7 @@ namespace fo76mm::ui {
                                                             {"Enemies", &prefs.enemies},
                                                             {"Companions", &prefs.companions},
                                                             {"Corpses", &prefs.corpses},
+                                                            {"Vendors", &prefs.vendors},
                                                             {"Legendary only", &prefs.legendaryOnly}}) {
                                 if (widgets.Toggle(i18n::Text(label).c_str(), *on, px)) {
                                     *on = !*on;
