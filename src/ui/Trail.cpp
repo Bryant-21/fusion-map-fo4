@@ -1,6 +1,7 @@
 #ifndef FUSIONMAP_PREVIEW
 #include "pch.h"
 #endif
+#include "ui/Theme.h"
 #include "ui/Views.h"
 #include "ui/MapClient.h"
 #include "ui/NativeDispatch.h"
@@ -81,14 +82,14 @@ namespace fo76mm::ui {
                 panel::Note((prefs.trailAllSessions ? i18n::Text("No recorded path in this region yet.") : i18n::Text("No outdoor path recorded in this region during the current session. Choose All history for older paths.")).c_str());
             } else {
                 ImGui::SetNextItemWidth(-FLT_MIN);
-                ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(24, 28, 29, 255));
+                ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::Fill(IM_COL32(24, 28, 29, 255)));
                 if (ImGui::BeginCombo("##trailSession", i18n::Text("Choose a recorded session / date").c_str())) {
                     if (ImGui::Selectable(i18n::Text("Entire displayed history").c_str())) SelectRange(s, 0, static_cast<int>(points.size()) - 1);
                     for (std::size_t first = 0; first < points.size();) {
                         std::size_t last = first;
                         while (last + 1 < points.size() && points[last + 1].session == points[first].session) ++last;
-                        const auto label = i18n::Format("{} to {}", view::TrailDate(points[first].timestamp),
-                                                       view::TrailDate(points[last].timestamp)) + std::format("###session{}", points[first].session);
+                        const auto label = i18n::Format("{} to {}", view::TrailDate(points[first].timestamp, prefs.twelveHourClock),
+                                                       view::TrailDate(points[last].timestamp, prefs.twelveHourClock)) + std::format("###session{}", points[first].session);
                         if (ImGui::Selectable(label.c_str())) SelectRange(s, static_cast<int>(first), static_cast<int>(last));
                         first = last + 1;
                     }
@@ -123,16 +124,16 @@ namespace fo76mm::ui {
                     if (s.trailDateError) panel::Note(i18n::Text("Use YYYY-MM-DD HH:MM:SS and a range containing recorded points.").c_str());
                     int from = s.trailFrom, to = s.trailTo;
                     ImGui::SetNextItemWidth(-FLT_MIN);
-                    const auto fromLabel = i18n::Format("From: {}", view::TrailDate(points[from].timestamp));
+                    const auto fromLabel = i18n::Format("From: {}", view::TrailDate(points[from].timestamp, prefs.twelveHourClock));
                     if (ImGui::SliderInt("##trailFrom", &from, 0, static_cast<int>(points.size()) - 1, fromLabel.c_str(), ImGuiSliderFlags_NoInput))
                         SelectRange(s, from, std::max(from, to));
                     ImGui::SetNextItemWidth(-FLT_MIN);
-                    const auto toLabel = i18n::Format("To: {}", view::TrailDate(points[to].timestamp));
+                    const auto toLabel = i18n::Format("To: {}", view::TrailDate(points[to].timestamp, prefs.twelveHourClock));
                     if (ImGui::SliderInt("##trailTo", &to, s.trailFrom, static_cast<int>(points.size()) - 1, toLabel.c_str(), ImGuiSliderFlags_NoInput))
                         SelectRange(s, s.trailFrom, to);
                 }
                 int cursor = static_cast<int>(s.trailReplay ? s.trailCursor : s.trailTo);
-                const auto cursorLabel = view::TrailDate(points[cursor].timestamp);
+                const auto cursorLabel = view::TrailDate(points[cursor].timestamp, prefs.twelveHourClock);
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::SliderInt("##trailPlayhead", &cursor, s.trailFrom, s.trailTo, cursorLabel.c_str(), ImGuiSliderFlags_NoInput)) {
                     s.trailCursor = cursor;

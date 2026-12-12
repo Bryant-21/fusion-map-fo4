@@ -47,9 +47,9 @@ namespace fo76mm::ui {
                 else if (i) ImGui::Dummy({0, gapY - ImGui::GetStyle().ItemSpacing.y});
                 const auto& row = rows[i];
                 const ImVec2 at = ImGui::GetCursorScreenPos();
-                list->AddRectFilled(at, {at.x + width, at.y + height}, kTile);
-                list->AddRectFilled(at, {at.x + 2 * px, at.y + height}, row.shortage ? kShortage : theme::Edge());
-                const ImU32 value = row.shortage ? kShortage : fusionui::kit::Accent();
+                list->AddRectFilled(at, {at.x + width, at.y + height}, theme::Fill(kTile));
+                list->AddRectFilled(at, {at.x + 2 * px, at.y + height}, row.shortage ? theme::WarningInk(kShortage) : theme::Edge());
+                const ImU32 value = row.shortage ? theme::WarningInk(kShortage) : fusionui::kit::Accent();
                 const float valueWidth = fonts.bold->CalcTextSizeA(valueSize, FLT_MAX, 0, row.value.c_str()).x;
                 if (compact) {
                     list->AddText(fonts.regular, labelSize, {at.x + padX, at.y + (height - labelSize) / 2}, theme::Secondary(), row.label.c_str());
@@ -73,7 +73,7 @@ namespace fo76mm::ui {
         if (workshop.source && workshop.source->underAttack) {
             const auto color = view::AttackColor(model.preferences->colorblindPalette == "off" && model.preferences->alternateColors ?
                 "alternate" : model.preferences->colorblindPalette);
-            Wrapped(fonts.bold, Text(20), IM_COL32(color.r, color.g, color.b, 255), i18n::Text("Under attack"));
+            Wrapped(fonts.bold, Text(20), theme::WarningInk(IM_COL32(color.r, color.g, color.b, 255)), i18n::Text("Under attack"));
         }
         ImGui::Dummy({0, (compact ? 14 : 18) * px - ImGui::GetStyle().ItemSpacing.y});
         if (rows.empty()) {
@@ -96,7 +96,7 @@ namespace fo76mm::ui {
             Wrapped(fonts.regular, Text(16), theme::Ink(), balance);
         }
         if (std::ranges::any_of(rows, &view::WorkshopStatRow::shortage))
-            Wrapped(fonts.regular, Text(15), kShortage,
+            Wrapped(fonts.regular, Text(15), theme::WarningInk(kShortage),
                     i18n::Text("! Local rating below population. Supply lines can share food and water; individual settlers may have "
                     "different needs."));
         if (!s.world->playerWorld) return;
@@ -133,7 +133,7 @@ namespace fo76mm::ui {
         ImGui::SameLine();
         constexpr const char* sorts[]{"Name", "Needs attention", "Population (most)", "Happiness (lowest)"};
         ImGui::SetNextItemWidth(220 * px * static_cast<float>(model.preferences->textScale));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(24, 28, 29, 255));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::Fill(IM_COL32(24, 28, 29, 255)));
         const auto sort = !expanded && s.workshopSort == view::WorkshopSort::Shortages ? view::WorkshopSort::Name : s.workshopSort;
         if (ImGui::BeginCombo("##workshopSort", i18n::Text(sorts[static_cast<int>(sort)]).c_str())) {
             for (int i = 0; i < 4; ++i) if ((expanded || i != 1) && ImGui::Selectable(i18n::Text(sorts[i]).c_str(), static_cast<int>(sort) == i))
@@ -156,10 +156,11 @@ namespace fo76mm::ui {
         const float available = frame.height - BottomBarHeight() - 148 * px - ImGui::GetCursorPosY();
         const float height = std::min(std::max(80 * px, available),
                                       (static_cast<float>(workshops.size()) + 1) * rowHeight + 6 * px);
-        if (ImGui::BeginTable("##settlementOverview", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+        const auto clock = MakeClock(model);
+        if (ImGui::BeginTable("##settlementOverview", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp, {0, height})) {
             ImGui::TableSetupColumn(i18n::Text("Settlement").c_str(), ImGuiTableColumnFlags_WidthStretch, 3.0F);
-            for (const auto* heading : {"People", "Happy", "Food", "Water", "Beds", "Defense"})
+            for (const auto* heading : {"People", "Happy", "Food", "Water", "Beds", "Defense", "Travel"})
                 ImGui::TableSetupColumn(i18n::Text(heading).c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0F);
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableHeadersRow();
@@ -173,16 +174,18 @@ namespace fo76mm::ui {
                 if (ImGui::Selectable(workshop.entry.name.c_str(), s.selectedActivity == workshop.entry.id,
                                       ImGuiSelectableFlags_SpanAllColumns))
                     OpenActivity(s, model, workshop.entry.id, {}, UiState::ActivityAnchor{true, workshop.entry.id}, ViewportOf(frame));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s\n%s", workshop.entry.name.c_str(),
+                const auto arrival = workshop.travelMin ? view::ArrivalText(clock, *workshop.travelMin) : std::string();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s\n%s%s", workshop.entry.name.c_str(),
                     (!workshop.owned ? i18n::Text("Ownership unknown") : *workshop.owned ? i18n::Text("Owned") : i18n::Text("Not owned")).c_str(),
-                    (expanded ? i18n::Text("Select for ratings and supply connections.") : i18n::Text("Select for ratings.")).c_str());
+                    (expanded ? i18n::Text("Select for ratings and supply connections.") : i18n::Text("Select for ratings.")).c_str(),
+                    arrival.empty() ? "" : ("\n" + i18n::Format("Arrive {}", arrival)).c_str());
                 const auto stats = workshop.source ? workshop.source->stats : view::WorkshopStats{};
                 const auto value = [](std::optional<double> amount, bool signedValue = false, bool percent = false) {
                     ImGui::TableNextColumn();
                     if (!amount || !std::isfinite(*amount)) { ImGui::TextUnformatted("--"); return; }
                     const auto text = signedValue ? std::format("{:+.0f}{}", *amount, *amount < 0 ? " !" : "")
                                                  : std::format("{:.0f}{}", std::floor(*amount), percent ? "%" : "");
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(signedValue && *amount < 0 ? kShortage : theme::Ink()), "%s", text.c_str());
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(signedValue && *amount < 0 ? theme::WarningInk(kShortage) : theme::Ink()), "%s", text.c_str());
                 };
                 value(stats.population);
                 value(stats.happiness, false, true);
@@ -190,6 +193,8 @@ namespace fo76mm::ui {
                 value(expanded ? view::LocalBalance(stats.population, stats.water) : stats.water, expanded);
                 value(expanded ? view::LocalBalance(stats.population, stats.beds) : stats.beds, expanded);
                 value(stats.defense);
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(workshop.travelMin ? view::DurationText(*workshop.travelMin).c_str() : "--");
                 ImGui::PopID();
             }
             ImGui::EndTable();

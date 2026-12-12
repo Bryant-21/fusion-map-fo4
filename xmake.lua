@@ -4,8 +4,9 @@ fusionframework_dir = os.getenv("FUSIONFRAMEWORK_DIR") or "extern/fusion-framewo
 includes(path.join(fusionframework_dir, "xmake.lua"))
 
 set_project("FusionMap")
-set_version("1.4.0")
+set_version("1.8.1")
 set_languages("c++23")
+set_encodings("utf-8")
 set_warnings("allextra")
 
 add_rules("mode.debug", "mode.releasedbg")
@@ -45,6 +46,7 @@ target("FusionMap")
     add_files("src/**.cpp")
     add_headerfiles("src/**.h")
     add_includedirs("src")
+    add_includedirs("include")
     fusionframework_use()
     fusionui_use()
     add_packages("nlohmann_json", "spdlog", "zlib")

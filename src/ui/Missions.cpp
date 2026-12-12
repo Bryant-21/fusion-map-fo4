@@ -171,7 +171,7 @@ namespace fo76mm::ui {
             const bool hot = enabled && (on || ImGui::IsItemHovered());
             auto* list = ImGui::GetWindowDrawList();
             const ImVec2 max{at.x + width, at.y + height};
-            list->AddRectFilled(at, max, hot ? kChoiceOn : kChoiceFill);
+            list->AddRectFilled(at, max, theme::Fill(hot ? kChoiceOn : kChoiceFill, hot));
             list->AddRect(at, max, hot ? MissionGold() : theme::Edge(), 0, 0, 2 * px);
             if (fusionui::kit::ItemNavFocused())
                 list->AddRect({at.x - 4 * px, at.y - 4 * px}, {max.x + 4 * px, max.y + 4 * px}, theme::Gold(), 0, 0, 3 * px);
@@ -517,8 +517,10 @@ namespace fo76mm::ui {
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize({frame.width, frame.height});
         ImGui::PushStyleColor(ImGuiCol_WindowBg, kBackdrop);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
         ImGui::Begin("##missionBackdrop", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PopStyleVar();
         ImGui::End();
         ImGui::PopStyleColor();
 
@@ -526,7 +528,7 @@ namespace fo76mm::ui {
         const float maxHeight = frame.height * (expeditions ? 0.82F : 0.80F);
         ImGui::SetNextWindowPos({frame.width / 2, frame.height / 2}, ImGuiCond_Always, {0.5F, 0.5F});
         ImGui::SetNextWindowSizeConstraints({width, 0}, {width, maxHeight});
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, expeditions ? kExpeditionFill : theme::WindowFill());
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, expeditions ? theme::Fill(kExpeditionFill) : theme::WindowFill());
         ImGui::PushStyleColor(ImGuiCol_Border, expeditions ? kOrange : theme::Edge());
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, expeditions ? ImVec2{frame.width * 0.02F, 0} : ImVec2{24 * px, 24 * px});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, expeditions ? px : 2 * px);

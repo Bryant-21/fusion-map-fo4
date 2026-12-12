@@ -39,7 +39,7 @@ float4 main(PS i) : SV_Target {
     float4 t = terrain.Sample(sampleTerrain, p);
     if (t.a < .95) {
         float hatch = step(.85, frac((i.pos.x + i.pos.y) / 18));
-        return float4(lerp(float3(.13,.17,.14), float3(.19,.23,.19), hatch), 1);
+        return float4(lerp(float3(.13,.17,.14), float3(.19,.23,.19), hatch), i.col.a);
     }
     float h = heightAt(p);
     float dx = (heightAt(p + float2(texel.x,0)) - heightAt(p - float2(texel.x,0))) / (2 * stepSize);

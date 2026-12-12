@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "map/DynamicMarkers.h"
+#include "map/MapBridge.h"
 
 #include <cmath>
 #include <cstring>
@@ -80,6 +81,7 @@ namespace fo76mm::dynmarkers {
             }
             if (m.op == kOpClear) {
                 Clear(id);
+                MapBridge::RequestLiveMarkers();
                 spdlog::info("dynamic marker '{}' cleared by '{}'", id, sender);
                 return;
             }
@@ -105,6 +107,7 @@ namespace fo76mm::dynmarkers {
                 m.x, m.y, m.z,
                 m.worldspaceFormID,
             });
+            MapBridge::RequestLiveMarkers();
             spdlog::info("dynamic marker '{}' from '{}' at ({:.1f},{:.1f},{:.1f}) in worldspace {:08X}",
                          id, sender, m.x, m.y, m.z, m.worldspaceFormID);
         }

@@ -47,6 +47,10 @@ namespace fo76mm::gamefiles {
         // Not BSResourceNiBinaryStream: it opens archived textures but its background read can
         // outlive the stream and write into freed memory (CTD in BSSystemFileStreamer::RequestAt).
         if (auto bytes = ReadLoose(path, maxBytes); !bytes.empty()) return bytes;
+        return ReadArchived(path, maxBytes);
+    }
+
+    std::vector<std::byte> ReadArchived(const std::string& path, std::size_t maxBytes) {
         static const auto index = [] {
             fusionframework::archives::TextureArchiveIndex built;
             built.Build(ArchivesInLoadOrder());

@@ -6,7 +6,9 @@
 #include "Paths.h"
 #include "map/MapBridge.h"
 #include "map/PipboyInputPolicy.h"
+#include "map/PipboyPagePolicy.h"
 #include "ui/MapClient.h"
+#include "ui/Views.h"
 #include "client/ClientRuntime.h"
 #include "core/InputTranslate.h"
 #include "fusionframework/InputHandlers.h"
@@ -31,7 +33,6 @@ namespace fo76mm::pipboy {
         // shortcut: the WorldMapMask_mc aspect when the map page isn't registered yet; measure it if the
         // first open ever lands before RegisterMap.
         constexpr double kDefaultAspect = 1.6;
-        constexpr std::uint32_t kMapPage = 3, kWorldTab = 0;
 
         std::optional<double> Number(const Value& object, const char* name) {
             Value value;
@@ -43,6 +44,17 @@ namespace fo76mm::pipboy {
             else if (value.IsInt()) number = value.GetInt();
             else return std::nullopt;
             return std::isfinite(number) ? std::optional(number) : std::nullopt;
+        }
+
+        // A write redraws the clip even when nothing moved.
+        void Place(Value& object, const char* name, double wanted, double step) {
+            if (pipboy_page::Stale(Number(object, name), wanted, step)) object.SetMember(name, Value(wanted));
+        }
+
+        void Switch(Value& object, const char* name, bool wanted) {
+            Value current;
+            if (!object.GetMember(name, &current) || !current.IsBoolean() || current.GetBoolean() != wanted)
+                object.SetMember(name, Value(wanted));
         }
 
         class EmbeddedMap final : public fusionui::Client, public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
@@ -85,15 +97,16 @@ namespace fo76mm::pipboy {
             // mask without moving, its input and markers off; the cursor is read in texture pixels.
             void ConfigurePage(RE::PipboyMenu& pipboy) {
                 auto& menu = pipboy.mapMenuObj;
-                if (!prepared_ || menu.worldMapTexture.gamebryoTexture.get() != texture_.get() || !menu.mapPageObj.IsObject()) {
+                if (!prepared_ || menu.worldMapTexture.gamebryoTexture.get() != texture_.get() || !menu.mapPageObj.IsObject() ||
+                    Number(pipboy.dataObj, "CurrentPage") != pipboy_page::kMapPage ||
+                    Number(pipboy.dataObj, "CurrentTab") != pipboy_page::kWorldTab) {
                     SetActive(false);
                     return;
                 }
                 Value holder, markers, textures, mask;
                 if (!menu.mapPageObj.GetMember("WorldMapHolder_mc", &holder) || !holder.IsObject()) return;
-                holder.SetMember("disableInput", Value(true));
-                if (holder.GetMember("MarkerHolder_mc", &markers) && markers.IsObject()) markers.SetMember("visible", Value(false));
-                const bool onMap = Number(pipboy.dataObj, "CurrentPage") == kMapPage && Number(pipboy.dataObj, "CurrentTab") == kWorldTab;
+                Switch(holder, "disableInput", true);
+                if (holder.GetMember("MarkerHolder_mc", &markers) && markers.IsObject()) Switch(markers, "visible", false);
                 if (!holder.GetMember("TextureHolder_mc", &textures) || !textures.IsObject() ||
                     !menu.mapPageObj.GetMember("WorldMapMask_mc", &mask) || !mask.IsObject()) {
                     SetActive(false);
@@ -107,10 +120,10 @@ namespace fo76mm::pipboy {
                     return;
                 }
                 const double sx = *maskW / *texW, sy = *maskH / *texH;
-                holder.SetMember("scaleX", Value(sx));
-                holder.SetMember("scaleY", Value(sy));
-                holder.SetMember("x", Value(*maskX - *texX * sx));
-                holder.SetMember("y", Value(*maskY - *texY * sy));
+                Place(holder, "scaleX", sx, pipboy_page::kScaleStep);
+                Place(holder, "scaleY", sy, pipboy_page::kScaleStep);
+                Place(holder, "x", *maskX - *texX * sx, pipboy_page::kPositionStep);
+                Place(holder, "y", *maskY - *texY * sy, pipboy_page::kPositionStep);
                 // TextureHolder_mc's own units: the loaded image, at whatever size the loader gave it.
                 const double localW = *texW / (texScaleX && *texScaleX != 0 ? *texScaleX : 1.0);
                 const double localH = *texH / (texScaleY && *texScaleY != 0 ? *texScaleY : 1.0);
@@ -120,7 +133,7 @@ namespace fo76mm::pipboy {
                     cursorX_ = static_cast<float>(*mouseX * width_ / localW);
                     cursorY_ = static_cast<float>(*mouseY * height_ / localH);
                 }
-                SetActive(onMap && !pipboy.showingModalMessage && !pipboy.pipboyHiddenByAnotherMenu);
+                SetActive(!pipboy.showingModalMessage && !pipboy.pipboyHiddenByAnotherMenu);
             }
 
             void Draw(const fusionui::FrameContext& frame) override {
@@ -145,6 +158,11 @@ namespace fo76mm::pipboy {
                 frame.context->OMSetRenderTargets(1, &view, nullptr);
                 constexpr float clear[]{0, 0, 0, 1};
                 frame.context->ClearRenderTargetView(view, clear);
+                if (toggleSupplyLines_.exchange(false)) {
+                    auto preferences = *MapModel::Get().Snapshot().preferences;
+                    preferences.showSupplyLines = !preferences.showSupplyLines;
+                    ui::SavePreferences(map_.State(), preferences);
+                }
 
                 FUSIONUI_Frame output{};
                 output.size = sizeof(output);
@@ -224,6 +242,8 @@ namespace fo76mm::pipboy {
 
                 void OnButtonEvent(const RE::ButtonEvent* event) override {
                     if (event->disabled) return;
+                    // Show Caravans (C / LB) only reaches the game's map, which ours covers.
+                    if (event->QJustPressed() && event->QUserEvent() == "LShoulder") map_.toggleSupplyLines_ = true;
                     const auto code = static_cast<std::uint32_t>(event->idCode);
                     const auto device = Device(event->device.get());
                     const auto route = pipboy_input::RouteButton(PolicyDevice(device), code, event->value > 0.0F, map_.CursorOnMap(),
@@ -379,7 +399,7 @@ namespace fo76mm::pipboy {
             std::vector<FUSIONUI_Event> pending_;
             float cursorX_{-1}, cursorY_{-1};
             std::uint32_t device_{FUSIONUI_DEVICE_KEYBOARD_MOUSE};
-            std::atomic<bool> active_{}, typing_{}, back_{}, navigating_{};
+            std::atomic<bool> active_{}, typing_{}, back_{}, navigating_{}, toggleSupplyLines_{};
         };
 
         REL::Relocation<void (*)(RE::PipboyMapMenu*)> updateData;

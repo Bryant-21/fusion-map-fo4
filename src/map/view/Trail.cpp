@@ -77,13 +77,13 @@ namespace fo76mm::view {
         return cursor;
     }
 
-    std::string TrailDate(std::uint64_t timestamp) {
+    std::string TrailDate(std::uint64_t timestamp, bool twelveHour) {
         const auto time = static_cast<std::time_t>(timestamp);
         std::tm local{};
         if (localtime_s(&local, &time) != 0) return i18n::Text("Unknown date");
         char text[32]{};
-        std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local);
-        return text;
+        std::strftime(text, sizeof(text), twelveHour ? "%Y-%m-%d %I:%M:%S " : "%Y-%m-%d %H:%M:%S", &local);
+        return twelveHour ? text + (local.tm_hour < 12 ? i18n::Text("AM") : i18n::Text("PM")) : std::string(text);
     }
 
     std::optional<std::uint64_t> ParseTrailDate(const std::string& date) {

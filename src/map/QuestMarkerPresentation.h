@@ -5,13 +5,6 @@
 #include <string_view>
 
 namespace fo76mm::quest_marker {
-    enum class Shape { None, Square, Diamond };
-
-    constexpr Shape SelectShape(std::string_view symbol, bool = false) noexcept {
-        if (symbol == "b21_MainQuest") return Shape::Square;
-        return Shape::None;
-    }
-
     enum class Icon {
         kQuest,
         kDoor,

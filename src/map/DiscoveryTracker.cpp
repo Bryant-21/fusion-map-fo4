@@ -34,15 +34,14 @@ namespace fo76mm {
         auto* pc = RE::PlayerCharacter::GetSingleton();
         auto* tes = RE::TES::GetSingleton();
         if (!pc || !pc->GetParentCell() || !pc->GetParentCell()->IsExterior() || !tes || !tes->worldSpace) return;
-        RE::TESObjectCELL* cell = tes->worldSpace->persistentCell;
-        if (!cell) return;
+        const auto& markers = MapRegistry::Get().MarkerRefs(tes->worldSpace);
         const double px = static_cast<double>(pc->GetPositionX());
         const double py = static_cast<double>(pc->GetPositionY());
 
         std::scoped_lock lk(mtx_);
-        for (const auto& ptr : cell->references) {
-            RE::TESObjectREFR* ref = ptr.get();
-            if (!ref || !ref->GetMapMarkerData()) continue;
+        for (const auto& handle : markers) {
+            const auto ref = handle.get();
+            if (!ref) continue;
             const double dx = static_cast<double>(ref->GetPositionX()) - px;
             const double dy = static_cast<double>(ref->GetPositionY()) - py;
             const double d2 = dx * dx + dy * dy;
@@ -94,8 +93,8 @@ namespace fo76mm {
         for (std::uint32_t i = 0; i < count; ++i) {
             std::uint32_t fid = 0;
             std::uint8_t st = 0;
-            intfc->ReadRecordData(fid);
-            intfc->ReadRecordData(st);
+            // A damaged count must not spin billions of reads past the record's end.
+            if (intfc->ReadRecordData(fid) != sizeof(fid) || intfc->ReadRecordData(st) != sizeof(st)) break;
             if (auto resolved = intfc->ResolveFormID(fid))
                 self.states_[*resolved] = static_cast<State>(st);
         }

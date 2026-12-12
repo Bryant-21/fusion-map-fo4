@@ -76,6 +76,15 @@ namespace fo76mm::view::minimap {
         return points;
     }
 
+    inline double Area(const std::vector<Point>& points) {
+        double twice = 0;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto a = points[i], b = points[(i + 1) % points.size()];
+            twice += a.x * b.y - b.x * a.y;
+        }
+        return std::abs(twice) / 2;
+    }
+
     inline bool ClipLine(Point& a, Point& b, const std::vector<Point>& boundary) {
         double first = 0, last = 1;
         for (std::size_t i = 0; i < boundary.size(); ++i) {

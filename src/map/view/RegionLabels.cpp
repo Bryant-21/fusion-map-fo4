@@ -56,8 +56,25 @@ namespace fo76mm::view {
         }
     }
 
-    bool RegionLabelsVisible(double relativeZoom) {
-        return std::isfinite(relativeZoom) && relativeZoom <= 1.0001;
+    double RegionLabelAlpha(double relativeZoom) {
+        constexpr double kFull = 2, kGone = 4;
+        if (!std::isfinite(relativeZoom)) return 0;
+        return std::clamp((kGone - relativeZoom) / (kGone - kFull), 0.0, 1.0);
+    }
+
+    std::optional<LabelBox> PlaceRegionLabel(double anchorX, double anchorY, double width, double height,
+                                             const LabelBox& safe, const std::vector<LabelBox>& occupied) {
+        if (anchorX < safe.left || anchorX > safe.right || anchorY < safe.top || anchorY > safe.bottom) return std::nullopt;
+        if (width > safe.right - safe.left || height > safe.bottom - safe.top) return std::nullopt;
+        for (const double nudge : {0.0, -height, height}) {
+            LabelBox box{anchorX - width / 2, anchorY + nudge - height / 2, 0, 0};
+            box.left = std::clamp(box.left, safe.left, safe.right - width);
+            box.top = std::clamp(box.top, safe.top, safe.bottom - height);
+            box.right = box.left + width;
+            box.bottom = box.top + height;
+            if (std::none_of(occupied.begin(), occupied.end(), [&](const LabelBox& o) { return box.Overlaps(o); })) return box;
+        }
+        return std::nullopt;
     }
 
     std::vector<RegionLabel> BuildRegionLabels(const std::vector<MapRegion>& regions, double mapW, double mapH) {

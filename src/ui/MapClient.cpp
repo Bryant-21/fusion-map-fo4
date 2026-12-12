@@ -20,6 +20,7 @@
 #include "fusionframework/PluginToml.h"
 #include "fusionframework/WorldStyle.h"
 #include "map/GameFiles.h"
+#include "map/MapBridge.h"
 #include "map/MapPackLoader.h"
 #include "map/InteriorMap.h"
 #endif
@@ -95,22 +96,27 @@ namespace fo76mm::ui {
 #endif
 
     MapClient& MapClient::Get() {
-        static MapClient client;
-        return client;
+        // Leaked: at exit the graphics driver may be gone before this DLL's statics release their textures.
+        static auto* client = new MapClient;
+        return *client;
     }
 
     MapClient& MapClient::Settings() {
-        static MapClient client{View::Settings};
-        return client;
+        static auto* client = new MapClient{View::Settings};
+        return *client;
     }
 
     MapClient& MapClient::Minimap() {
-        static MapClient client{View::Minimap};
-        return client;
+        static auto* client = new MapClient{View::Minimap};
+        return *client;
     }
 
     void MapClient::OnFocusChanged(bool focused) {
         if (focused && view_ == View::Settings) Native("fullScreenMapRefreshSettings");
+    }
+
+    void MapClient::DrawSettingsNavigation(const fusionui::FrameContext&) {
+        if (view_ == View::Settings) DrawMapSettingsNavigation(*this);
     }
 
     void MapClient::OnContextCreated(const fusionui::FrameContext& frame) {
@@ -129,7 +135,6 @@ namespace fo76mm::ui {
 #endif
         interiorTexture_.Release();
         realisticTexture_.Release();
-        realisticImage_.clear();
         for (auto& [_, texture] : textures_) texture.Release();
         textures_.clear();
         fusionui::icons::ReleaseDeviceObjects();
@@ -138,6 +143,7 @@ namespace fo76mm::ui {
         for (auto& texture : state_.galleryThumbs.TakeAll()) texture.Release();
         state_.galleryViewer.Release();
         state_.fogTexture.Release();
+        state_.questArtTexture.Release();
         state_.seenFog.reset();
         state_.galleryPending.clear();
         device_ = nullptr;
@@ -154,6 +160,18 @@ namespace fo76mm::ui {
     }
 
     std::string MapClient::MarkerKey(std::string_view symbol) const {
+        // Quest markers follow the UI style, not the world's game.
+        if (symbol.starts_with("fo4_Quest")) return std::string(symbol);
+        if (symbol == "fo4_PowerArmor") {
+            using fusionui::modern::theme::Family;
+            switch (theme::Look()) {
+            case Family::Fallout76: return "fo76_PowerArmor";
+            case Family::Skyrim: return "skyrim.tales.pa";
+            case Family::Fallout3:
+            case Family::NewVegas: return "fo3.tales.pa";
+            default: return std::string(symbol);
+            }
+        }
         return fusionui::map_markers::IconKey(markerPrefix_, symbol, fusionui::icons::HasArt);
     }
 
@@ -172,18 +190,16 @@ namespace fo76mm::ui {
         realisticStatus_ = image->status;
         if (image->path.empty()) {
             realisticTexture_.Release();
-            realisticImage_.clear();
             return nullptr;
         }
-        if (realisticImage_ != image->path || realisticSignature_ != image->signature) {
-            realisticTexture_.Release();
-            realisticTexture_ = fusionui::LoadDds(device_, image->path).value_or(fusionui::Texture{});
-            realisticImage_ = image->path;
-            realisticSignature_ = image->signature;
+        const auto* texture = realisticTexture_.Get(device_, image->path, image->signature);
+        if (!texture) {
+            realisticStatus_ = realisticTexture_.Loading() ? i18n::Text("Loading the Realistic map...")
+                                                           : i18n::Text("The cached worldspace image could not be loaded.");
+            return nullptr;
         }
-        if (!realisticTexture_) { realisticStatus_ = i18n::Text("The cached worldspace image could not be loaded."); return nullptr; }
         bounds = image->bounds;
-        return &realisticTexture_;
+        return texture;
     }
 
     const topo::Terrain* MapClient::Topography() {
@@ -256,6 +272,14 @@ namespace fo76mm::ui {
             source = imageRel.substr(MapPackLoader::kGameFilePrefix.size());
             const auto bytes = gamefiles::Read(source);
             texture = fusionui::LoadDds(device_, std::span<const std::byte>(bytes));
+            if (!texture) {
+                // A map replacer's loose file in a layout FusionUI cannot read: the game's own archived image instead.
+                const auto archived = gamefiles::ReadArchived(source);
+                if (!archived.empty() && archived != bytes) {
+                    texture = fusionui::LoadDds(device_, std::span<const std::byte>(archived));
+                    if (texture) spdlog::warn("map: cannot read the loose {}; showing the archived copy", source);
+                }
+            }
             if (!texture && bytes.size() >= 128) {
                 const auto at = [&](std::size_t offset) {
                     std::uint32_t value = 0;
@@ -297,13 +321,16 @@ namespace fo76mm::ui {
     }
 
     void MapClient::Draw(const fusionui::FrameContext& frame) {
+        const fusionui::uicolors::AllAutomatic plain(view_ == View::Pipboy);
         ApplyStyle(view_);
         // sColorScheme starfield: Starfield's white replaces the HUD colour, as in every Fusion style.
+        const ImU32 mainInk = fusionui::uicolors::Picked(fusionui::uicolors::Role::Main);
         const bool starfieldInk = fusionui::gamestyle::StarfieldScheme(fusionui::gamestyle::Saved().colorScheme);
         if (view_ == View::Minimap || view_ == View::Glance) {
             model_ = MapModel::Hud().Snapshot();
             ShareColorblind(model_);
             if (starfieldInk) model_.hudColor = IM_COL32_WHITE;
+            if (mainInk) model_.hudColor = mainInk;
             if (view_ == View::Glance) DrawGlance(*this, frame);
             else DrawMinimap(*this, frame);
             return;
@@ -311,6 +338,7 @@ namespace fo76mm::ui {
         model_ = MapModel::Get().Snapshot();
         ShareColorblind(model_);
         if (starfieldInk) model_.hudColor = IM_COL32_WHITE;
+        if (mainInk) model_.hudColor = mainInk;
         if (state_.movingMinimap) {
             DrawMinimapPlacement(*this, frame, view_ == View::Settings);
             return;
@@ -319,6 +347,9 @@ namespace fo76mm::ui {
             DrawMapSettings(*this, frame);
             return;
         }
+#ifndef FUSIONMAP_PREVIEW
+        if (view_ == View::Map && !MapBridge::Get().IsOpen()) return;
+#endif
         if (model_.interiorView && view_ == View::Map) {
             RequestHudUpdate(state_);
             model_.UseInteriorSurface(MapModel::Hud().Snapshot());
@@ -326,12 +357,18 @@ namespace fo76mm::ui {
         const bool pipboy = view_ == View::Pipboy;
         // The Pip-Boy screen shows the texture at about half size and tints it with the player's colour, so
         // its map is laid out larger and in white, like the stock Pip-Boy art.
-        fusionui::common::SetUiScale(pipboy ? frame.height / kPipboyLayoutHeight : view::MapUiScale(fusionui::common::UiScale()));
+        const float base = view::MapUiScale(fusionui::common::UiScale());
+        const float scale = view::InterfaceScale(base, static_cast<float>(model_.preferences->interfaceScale),
+            static_cast<float>(model_.preferences->textScale) * style::FontScale(theme::Look()), frame.width, frame.height);
+        state_.interfaceScale = pipboy ? 1.0F : scale / base;
+        fusionui::common::SetUiScale(pipboy ? frame.height / kPipboyLayoutHeight : scale);
         // The map's own UI colour (the HUD colour by default) is the colour the scheme's inks are taken from;
         // kit::Accent() is the highlight ink: titles and selections.
         fusionui::common::SetHudColor(pipboy ? IM_COL32_WHITE : view::ResolveColor(model_.preferences->uiColor, model_.hudColor, model_.accent));
         fusionui::kit::SetAccent(theme::Gold());
         auto* colors = ImGui::GetStyle().Colors;
+        // Set by the runtime, which does not know this screen keeps its own.
+        if (pipboy) colors[ImGuiCol_WindowBg] = colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(theme::Panel);
         colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(theme::Ink());
         colors[ImGuiCol_Border] = colors[ImGuiCol_Separator] = colors[ImGuiCol_ScrollbarGrab] =
             ImGui::ColorConvertU32ToFloat4(theme::Edge());
@@ -347,12 +384,16 @@ namespace fo76mm::ui {
         if (pipboy) UpdatePipboyInput(*this, frame);
         else if (frame.focused) UpdatePadInput(*this, frame);  // unfocused: another window is open over the map
         DrawCanvas(*this, frame);
-        if (!pipboy) DrawRespawn(*this, frame);
+        if (!pipboy) {
+            DrawRespawn(*this, frame);
+            DrawDestinationPick(*this, frame);
+        }
         DrawChrome(*this, frame);
         DrawOptions(*this, frame);
         DrawActivities(*this, frame);
         DrawNuke(*this, frame);
         DrawSearch(*this, frame);
+        DrawLocations(*this, frame);
         DrawPins(*this, frame);
         DrawTravel(*this, frame);
         DrawMarkerMenu(*this, frame);

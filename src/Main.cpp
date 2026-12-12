@@ -13,6 +13,7 @@
 #include "map/MapBridge.h"
 #include "map/MapHotkey.h"
 #include "map/MapRegistry.h"
+#include "map/RouteLink.h"
 #include "map/TalesLink.h"
 #include "map/Waypoint.h"
 #include "map/MapPins.h"
@@ -109,6 +110,7 @@ void cosave_revert(const F4SE::SerializationInterface*)
     fo76mm::MapPins::Get().Clear();
     fo76mm::TrailRecorder::Get().Clear();
     fo76mm::dynmarkers::ClearAll();
+    fo76mm::routes::Store().Clear();
     fo76mm::MapBridge::Get().ClearSession();
 }
 
@@ -118,6 +120,7 @@ void on_plugin_message(F4SE::MessagingInterface::Message* msg)
 {
     fo76mm::dynmarkers::OnPluginMessage(msg);
     fo76mm::tales::OnPluginMessage(msg);
+    fo76mm::routes::OnPluginMessage(msg);
     if (msg && msg->type == fusionui::kOpenWindowMessage) {
         auto& map = fo76mm::MapBridge::Get();
         if (!map.IsOpen()) map.Toggle();
@@ -130,7 +133,7 @@ void on_message(F4SE::MessagingInterface::Message* msg)
     if (msg->type == F4SE::MessagingInterface::kPostLoad) {
         // F4SE's null sender covers only plugins already discovered; OG loads them incrementally.
         if (!F4SE::GetMessagingInterface()->RegisterListener(on_plugin_message, std::string_view{}))
-            spdlog::error("plugin message listener failed; dynamic markers and the Tales link are unavailable");
+            spdlog::error("plugin message listener failed; dynamic markers, routes and the Tales link are unavailable");
     }
     if (msg->type == F4SE::MessagingInterface::kPreLoadGame) {
         // FusionUI closes the map here without telling MapBridge; the save must not load into map mode.
@@ -153,6 +156,7 @@ void on_message(F4SE::MessagingInterface::Message* msg)
         // Every pack must be registered before the hotkey can open the map.
         const auto mapsRoot = fusionui::PluginAssetDir() / "maps";
         fo76mm::MapRegistry::Get().Init(mapsRoot, "maps");
+        fo76mm::MapPins::RegisterCompass();
         fo76mm::MapHotkey::Register();
         fo76mm::MapBridge::Get().Install();
         fo76mm::live::Install();

@@ -1,6 +1,8 @@
 #include "map/view/Palette.h"
+#include "map/view/MarkerColors.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <regex>
@@ -123,7 +125,31 @@ namespace fo76mm::view {
         return nullptr;
     }
 
-    Palette QuestPaletteFor(std::string_view colorblindPalette) {
+    namespace {
+        // 0: not chosen; else 0x01RRGGBB.
+        std::atomic<std::uint32_t> iconColors[5];
+
+        std::uint32_t Pack(const std::optional<Rgb>& color) {
+            return color ? 0x1000000U | color->r << 16 | color->g << 8 | color->b : 0;
+        }
+
+        std::optional<Rgb> Unpack(std::uint32_t packed) {
+            if (!packed) return std::nullopt;
+            return Rgb{static_cast<std::uint8_t>(packed >> 16), static_cast<std::uint8_t>(packed >> 8), static_cast<std::uint8_t>(packed)};
+        }
+    }
+
+    void SetIconColors(const IconColors& colors) {
+        const std::optional<Rgb>* all[]{&colors.enemy, &colors.friendly, &colors.companion, &colors.quest, &colors.player};
+        for (int i = 0; i < 5; ++i) iconColors[i] = Pack(*all[i]);
+    }
+
+    IconColors CurrentIconColors() {
+        return {Unpack(iconColors[0]), Unpack(iconColors[1]), Unpack(iconColors[2]), Unpack(iconColors[3]), Unpack(iconColors[4])};
+    }
+
+    Palette QuestPaletteFor(std::string_view colorblindPalette, bool chosenColors) {
+        if (const auto chosen = chosenColors ? Unpack(iconColors[3]) : std::nullopt) return PaletteFromColor(*chosen);
         const auto* palette = FindColorblindPalette(colorblindPalette);
         return palette ? PaletteFromColor(palette->quest) : QuestPalette;
     }
@@ -133,11 +159,24 @@ namespace fo76mm::view {
         return colorblindPalette == "alternate" ? Rgb{255, 180, 84} : Rgb{255, 64, 64};
     }
 
+    Rgb DangerColor(enemy_level::Danger danger, std::string_view colorblindPalette) {
+        const auto* preset = FindColorblindPalette(colorblindPalette);
+        switch (danger) {
+        case enemy_level::Danger::Low: return preset ? preset->friendly : Rgb{104, 204, 112};
+        case enemy_level::Danger::High: return preset ? preset->hostile : HostilePalette().bright;
+        default: return preset ? preset->quest : QuestPalette.bright;
+        }
+    }
+
     Palette MarkerPalette(const Marker& m, const VisibilityContext& vis, const PaletteContext& ctx) {
         if (m.kind == MarkerKind::Actor && m.dead) {
             const auto* palette = FindColorblindPalette(ctx.colorblindPalette);
             return palette ? PaletteFromColor(palette->quest) : ctx.pip;
         }
+        if (m.kind == MarkerKind::Actor && ctx.iconColors) {
+            if (const auto chosen = Unpack(iconColors[m.companion ? 2 : m.hostile ? 0 : 1])) return PaletteFromColor(*chosen);
+        }
+        if (const auto& picked = m.hostile ? ctx.enemy : ctx.friendly; picked && m.kind == MarkerKind::Actor) return *picked;
         if (const auto* palette = FindColorblindPalette(ctx.colorblindPalette)) {
             if (m.kind == MarkerKind::Pin) return PaletteFromColor(palette->quest);
             if (m.kind == MarkerKind::Actor) return PaletteFromColor(m.hostile ? palette->hostile : palette->friendly);
@@ -155,9 +194,16 @@ namespace fo76mm::view {
         if (m.kind == MarkerKind::Quest && !m.tracked) return MutedPalette;
         if (IsActivity(m)) return QuestPalette;
         if (!HasDiscoveredTravel(m, vis)) return MutedPalette;
-        if (ctx.colorize) return PaletteFromColor(MarkerTypeColor(m.sym));
+        if (ctx.colorize) {
+            const auto chosen = ctx.colors ? MarkerSetColor(*ctx.colors, m) : std::nullopt;
+            return PaletteFromColor(chosen ? *chosen : MarkerTypeColor(m.sym));
+        }
         return ctx.world ? *ctx.world : ctx.pip;
     }
 
-    float MarkerAlpha(const Marker& m, const VisibilityContext& vis) { return UsesFullPalette(m, vis) ? 1.0F : 0.82F; }
+    float FloorAlpha(const Marker& m, const VisibilityContext& vis) {
+        return m.floor >= 0 && vis.floor >= 0 && m.floor != vis.floor ? 0.35F : 1.0F;
+    }
+
+    float MarkerAlpha(const Marker& m, const VisibilityContext& vis) { return (UsesFullPalette(m, vis) ? 1.0F : 0.82F) * FloorAlpha(m, vis); }
 }

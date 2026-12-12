@@ -158,6 +158,7 @@ namespace fo76mm::ui {
             if (marker) {
                 linked.insert(marker->id);
                 w.entry.sym = marker->sym;
+                if (view::HasDiscoveredTravel(*marker, vis)) w.travelMin = marker->travelMin;
             }
             w.discovered = source.discovered || (marker && view::HasDiscoveredTravel(*marker, vis));
             out.push_back(std::move(w));
@@ -169,6 +170,7 @@ namespace fo76mm::ui {
             RegionWorkshop w;
             w.entry = {"workshopMarker" + marker.id, marker.name, "workshop", marker.sym, {}, false, false, true, marker.px, marker.py, {}};
             w.discovered = view::HasDiscoveredTravel(marker, vis);
+            if (w.discovered) w.travelMin = marker.travelMin;
             out.push_back(std::move(w));
         }
         for (auto& w : out)

@@ -6,6 +6,7 @@
 #include "fusionui/Texture.h"
 #include "map/MapModel.h"
 #include "map/InteriorMap.h"
+#include "ui/WorldTexture.h"
 #include "ui/UiState.h"
 
 #include <string>
@@ -27,6 +28,7 @@ namespace fo76mm::ui {
         void OnContextCreated(const fusionui::FrameContext& frame) override;
         void OnDeviceLost() override;
         void OnFocusChanged(bool focused) override;
+        void DrawSettingsNavigation(const fusionui::FrameContext& frame) override;
 
         UiState& State() { return state_; }
         bool IsPipboy() const { return view_ == View::Pipboy; }
@@ -62,9 +64,7 @@ namespace fo76mm::ui {
         std::optional<topo::Terrain> terrain_;
         ID3D11Device* device_{};
         fusionui::Texture interiorTexture_;
-        fusionui::Texture realisticTexture_;
-        std::filesystem::path realisticImage_;
+        WorldTexture realisticTexture_;
         std::string realisticStatus_;
-        std::string realisticSignature_;
     };
 }

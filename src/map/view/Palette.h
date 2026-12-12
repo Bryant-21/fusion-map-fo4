@@ -1,10 +1,12 @@
 #pragma once
 
+#include "map/EnemyLevel.h"
 #include "map/view/Markers.h"
 #include "fusionui/Colorblind.h"
 
 #include <cstdint>
 #include <array>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -42,8 +44,19 @@ namespace fo76mm::view {
     }();
 
     const ColorblindPalette* FindColorblindPalette(std::string_view id);
-    Palette QuestPaletteFor(std::string_view colorblindPalette);
+    Palette QuestPaletteFor(std::string_view colorblindPalette, bool iconColors = true);
+
+    // The player's own icon colors, over the colorblind palette and color scheme. Process-wide: the quest and player
+    // drawing helpers are given only the colorblind palette's id. Any thread.
+    struct IconColors {
+        std::optional<Rgb> enemy, friendly, companion, quest, player;
+    };
+    void SetIconColors(const IconColors& colors);
+    IconColors CurrentIconColors();
     Rgb AttackColor(std::string_view colorblindPalette);
+    Rgb DangerColor(enemy_level::Danger danger, std::string_view colorblindPalette);
+
+    struct MarkerColorSet;
 
     struct PaletteContext {
         Palette pip;
@@ -51,6 +64,9 @@ namespace fo76mm::view {
         bool colorize = false;
         bool alternateColors = false;
         std::string_view colorblindPalette = "off";
+        std::optional<Palette> enemy{}, friendly{};  // the Custom color scheme's, over the colorblind palette's
+        bool iconColors = true;  // the player's IconColors, over everything
+        std::shared_ptr<const MarkerColorSet> colors{};  // colorize with these; null: automatic colours
     };
 
     std::optional<Rgb> ParseColor(std::string_view value);
@@ -63,5 +79,7 @@ namespace fo76mm::view {
     const Palette& HostilePalette();
 
     Palette MarkerPalette(const Marker& m, const VisibilityContext& vis, const PaletteContext& ctx);
+    // Dims a marker on an interior floor that is not shown.
+    float FloorAlpha(const Marker& m, const VisibilityContext& vis);
     float MarkerAlpha(const Marker& m, const VisibilityContext& vis);
 }

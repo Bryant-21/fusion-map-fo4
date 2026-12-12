@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "map/InteriorMap.h"
+#include "map/InteriorFloors.h"
 #include "map/LocalMapColor.h"
 #include "GameIDs.h"
 
@@ -13,7 +14,10 @@
 #include <RE/B/BSMultiBoundRoom.h>
 #include <RE/B/BSGraphics.h>
 #include <RE/B/BSShaderUtil.h>
+#include <RE/N/NavMesh.h>
 #include <fusionframework/Hooks.h>
+
+#undef far  // windows.h
 
 namespace fo76mm::interior {
     namespace {
@@ -29,6 +33,13 @@ namespace fo76mm::interior {
         std::uint32_t renderedCell = 0;
         Clock::time_point nextRender;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> sceneCopy;
+        constexpr int kAllFloors = -1, kFollowPlayer = -2;
+        int chosenFloor = kFollowPlayer, playerFloor = 0;  // under the mutex
+        // Game thread.
+        std::vector<float> floorCuts;
+        std::uint32_t floorCutsCell = 0;
+        int drawnFloor = kAllFloors;
+        float wholeTop = 0, wholeBottom = 0;
 
         // The save picture is a copy of render target 1 taken as a menu opens (BGSSaveLoadManager::BufferSceneScreenShot,
         // OG and AE), and LocalMapRenderer draws through that target, so a save made after a capture showed the local map.
@@ -65,7 +76,7 @@ namespace fo76mm::interior {
             ID3D11Texture2D* scene_{};
             ID3D11DeviceContext* context_{};
         };
-        REL::Relocation<void (*)(RE::IMenu*)> originalPreDisplay;
+        std::uint64_t (*originalDraw)(RE::Main*, bool) = nullptr;
 
         struct LocalCamera : RE::TESCamera {
             RE::NiPoint3 maxExtent, minExtent;
@@ -151,6 +162,82 @@ namespace fo76mm::interior {
             return true;
         }
 
+        // Navmesh obstacles may rewrite these arrays on another thread: a failed read is no floors, never a crash.
+        template <class T>
+        bool ReadMemory(const void* from, T* to, std::size_t count) {
+            SIZE_T read = 0;
+            return ReadProcessMemory(GetCurrentProcess(), from, to, count * sizeof(T), &read) && read == count * sizeof(T);
+        }
+
+        template <class T>
+        std::vector<T> ReadArray(const void* array, std::uint32_t limit) {
+            struct {
+                const void* data;
+                std::uint32_t capacity, unused, size, unused2;
+            } header{};
+            static_assert(sizeof(header) == sizeof(RE::BSTArray<T>));
+            std::vector<T> values;
+            if (!ReadMemory(array, &header, 1) || !header.size || header.size > limit || header.size > header.capacity) return values;
+            values.resize(header.size);
+            if (!ReadMemory(header.data, values.data(), values.size())) values.clear();
+            return values;
+        }
+
+        std::vector<floors::Triangle> WalkableTriangles(const RE::TESObjectCELL* cell) {
+            std::vector<floors::Triangle> result;
+            if (!cell->navMeshes) return result;
+            constexpr std::uint32_t kMaxItems = 0xFFFF;
+            for (const auto* form : ReadArray<const RE::NavMesh*>(cell->navMeshes, 1024)) {
+                if (!form) continue;
+                const RE::BSNavmesh* mesh = form;
+                struct Vertex { float x, y, z; };
+                struct Triangle { std::uint16_t vertices[3]; std::uint16_t unused[9]; };
+                static_assert(sizeof(Vertex) == sizeof(RE::BSNavmeshVertex) && sizeof(Triangle) == sizeof(RE::BSNavmeshTriangle));
+                const auto vertices = ReadArray<Vertex>(&mesh->vertices, kMaxItems);
+                for (const auto& triangle : ReadArray<Triangle>(&mesh->triangles, kMaxItems)) {
+                    floors::Triangle points;
+                    bool valid = true;
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        valid = valid && triangle.vertices[i] < vertices.size();
+                        if (valid) points[i] = {vertices[triangle.vertices[i]].x, vertices[triangle.vertices[i]].y, vertices[triangle.vertices[i]].z};
+                    }
+                    if (valid) result.push_back(points);
+                }
+            }
+            return result;
+        }
+
+        int FloorToDraw(const RE::PlayerCharacter* player) {
+            if (floorCuts.empty()) return kAllFloors;
+            const auto position = player->GetPosition();
+            std::scoped_lock lock(mutex);
+            playerFloor = floors::Follow(floorCuts, position.z, std::min(playerFloor, static_cast<int>(floorCuts.size())));
+            return chosenFloor == kFollowPlayer || chosenFloor > static_cast<int>(floorCuts.size()) ? playerFloor : chosenFloor;
+        }
+
+        // LocalMapCamera::DefaultState::Update (OG 1350591, AE 2194688) puts the near plane at maxExtent.z and the far
+        // plane a constant below minExtent.z. Render calls it only after handing the engine the camera.
+        void FrameFloor(void* localMap, LocalCamera* camera, int floor, bool fog) {
+            if (floorCuts.empty() || !camera->renderCamera) return;
+            camera->maxExtent.z = wholeTop;
+            camera->minExtent.z = wholeBottom;
+            camera->Update();
+            if (floor < 0) return;
+            const auto& view = *camera->renderCamera;
+            const float constant = wholeBottom - (view.world.translate.z - view.viewFrustum.far);
+            const auto index = static_cast<std::size_t>(floor);
+            if (index < floorCuts.size()) camera->maxExtent.z = floorCuts[index];
+            if (index > 0) {
+                camera->minExtent.z = floorCuts[index - 1];
+                // The engine hangs a new fog overlay halfway between the extents and Render keeps it, so make it while
+                // they are the floor's own: later minExtent.z can be above the near plane, which would clip it.
+                static REL::Relocation<void (*)(void*)> setupFog{ids::LocalMapSetupFogOfWar};
+                if (fog) setupFog(localMap);
+                camera->minExtent.z += constant;
+            }
+            camera->Update();
+        }
+
         void UpdateExteriorCamera(LocalCamera* camera, double range) {
             RE::NiPoint3 min, max;
             static REL::Relocation<void (*)(RE::NiPoint3&, RE::NiPoint3&, bool)> loadedArea{ids::LocalMapLoadedAreaExtents};
@@ -168,8 +255,7 @@ namespace fo76mm::interior {
             frustum(camera, width, width);
         }
 
-        void PreDisplay(RE::IMenu* menu) {
-            originalPreDisplay(menu);
+        void Capture() {
             std::uint32_t cell;
             std::uint64_t generation;
             double range;
@@ -184,6 +270,7 @@ namespace fo76mm::interior {
             }
             if (cell != renderedCell || generation != renderedGeneration) {
                 DestroyRenderer();
+                drawnFloor = kAllFloors;
                 renderedCell = cell;
                 renderedGeneration = generation;
                 nextRender = {};
@@ -191,7 +278,9 @@ namespace fo76mm::interior {
                 texture.Release();
                 surface = {};
             }
-            if (!cell || Clock::now() < nextRender) return;
+            if (!cell) return;
+            if (const auto* player = RE::PlayerCharacter::GetSingleton(); renderer && player && range <= 0 && FloorToDraw(player) != drawnFloor) nextRender = {};
+            if (Clock::now() < nextRender) return;
             // In workshop mode a BSRenderPass command record was freed between LocalMapRenderer::Render's cull and
             // its replay (ProcessCommandBuffer memcpy CTD). Vanilla never renders the local map there, so keep the
             // last capture until the menu closes.
@@ -216,15 +305,29 @@ namespace fo76mm::interior {
                     const auto width = std::max({1024.0F, camera->maxExtent.x - camera->minExtent.x,
                         (camera->maxExtent.y - camera->minExtent.y) * 16.0F / 9.0F}) * 1.05F;
                     frustum(camera, width, width * 9.0F / 16.0F);
-                    spdlog::info("interior map: rendering full cell {:08X}, geometry bounds ({:.0f},{:.0f})..({:.0f},{:.0f}), width {:.0f}",
-                        cell, camera->minExtent.x, camera->minExtent.y, camera->maxExtent.x, camera->maxExtent.y, width);
+                    wholeTop = camera->maxExtent.z;
+                    wholeBottom = camera->minExtent.z;
+                    if (floorCutsCell != cell) {
+                        const auto triangles = WalkableTriangles(parent);
+                        floorCuts = floors::Cuts(triangles);
+                        floorCutsCell = triangles.empty() ? 0 : cell;
+                    }
+                    {
+                        std::scoped_lock lock(mutex);
+                        playerFloor = floors::FloorAt(floorCuts, player->GetPosition().z);
+                    }
+                    spdlog::info("interior map: rendering full cell {:08X}, geometry bounds ({:.0f},{:.0f})..({:.0f},{:.0f}), width {:.0f}, {} floors",
+                        cell, camera->minExtent.x, camera->minExtent.y, camera->maxExtent.x, camera->maxExtent.y, width, floorCuts.size() + 1);
                 }
             }
-            if (exterior) UpdateExteriorCamera(reinterpret_cast<LocalCamera*>(static_cast<std::byte*>(renderer) + sizeof(RE::BSCullingProcess)), range);
-            // LocalMapRenderer changes engine render state; run in the same PreDisplay phase as Tales' portraits.
-            const auto captureStart = Clock::now();
             // The native fog mesh caches GetSeenValue in vertex alpha; resample exploration for every capture.
             reinterpret_cast<RE::NiPointer<RE::NiNode>*>(static_cast<std::byte*>(renderer) + 0x2A8)->reset();
+            if (exterior) UpdateExteriorCamera(reinterpret_cast<LocalCamera*>(static_cast<std::byte*>(renderer) + sizeof(RE::BSCullingProcess)), range);
+            else {
+                drawnFloor = FloorToDraw(player);
+                FrameFloor(renderer, reinterpret_cast<LocalCamera*>(static_cast<std::byte*>(renderer) + sizeof(RE::BSCullingProcess)), drawnFloor, fogOfWar && !realistic);
+            }
+            const auto captureStart = Clock::now();
             static REL::Relocation<RE::NiTexture* (*)(void*, bool)> render{RE::ID::LocalMapRenderer::Render};
             static REL::Relocation<bool*> fogEnabled{ids::LocalMapFogEnabled};
             auto* targets = RE::BSGraphics::RenderTargetManager::GetSingleton();
@@ -265,6 +368,10 @@ namespace fo76mm::interior {
                 (f.right - f.left) * right.x, (f.top - f.bottom) * up.y,
                 static_cast<int>(description.Width), static_cast<int>(description.Height), exterior, static_cast<bool>(colorView)};
             if (!std::isfinite(captured.width) || !std::isfinite(captured.height) || captured.width <= 0 || captured.height <= 0) return;
+            if (!exterior) {
+                captured.floorCuts = floorCuts;
+                captured.floor = drawnFloor;
+            }
             if (exterior) {
                 // The grid is centred on the player's cell.
                 constexpr double kCell = 4096.0;
@@ -295,11 +402,19 @@ namespace fo76mm::interior {
                     captured.left, captured.top, captured.width, captured.height);
             }
         }
+
+        // Captures before the world draws, while only the main thread touches the meshes. Later, engine jobs can free and
+        // reuse a render pass mid-capture, which links it twice and hangs the draw list. `background` is the loading
+        // screen, drawn from another thread.
+        std::uint64_t DrawWorldAndUI(RE::Main* main, bool background) {
+            if (!background) Capture();
+            return originalDraw(main, background);
+        }
     }
 
     void Install() {
-        REL::Relocation<std::uintptr_t> table{RE::VTABLE::HUDMenu[0]};
-        originalPreDisplay = table.write_vfunc(5, PreDisplay);
+        fusionframework::hooks::Install({RE::ID::Main::DrawWorld_And_UI, reinterpret_cast<void*>(&DrawWorldAndUI),
+            reinterpret_cast<void**>(&originalDraw)}, "local map captures");
         fusionframework::hooks::Install({ids::LocalMapAccumulateCell, reinterpret_cast<void*>(&AccumulateMapCell),
             reinterpret_cast<void**>(&originalAccumulateCell)}, "local map objects");
     }
@@ -322,6 +437,20 @@ namespace fo76mm::interior {
         requestedRealistic = realistic;
         requestedFog = fogOfWar;
     }
+
+    void StepFloor(int direction) {
+        std::scoped_lock lock(mutex);
+        const int top = static_cast<int>(surface.floorCuts.size());
+        if (!top) return;
+        const int floor = chosenFloor == kFollowPlayer ? playerFloor : chosenFloor;
+        if (direction == 0) chosenFloor = floor == kAllFloors ? kFollowPlayer : kAllFloors;
+        else {
+            const int next = floor == kAllFloors ? playerFloor : std::clamp(floor + direction, 0, top);
+            chosenFloor = next == playerFloor ? kFollowPlayer : next;
+        }
+    }
+
+    void FollowFloor() { std::scoped_lock lock(mutex); chosenFloor = kFollowPlayer; }
 
     Surface Snapshot() { std::scoped_lock lock(mutex); return surface; }
 

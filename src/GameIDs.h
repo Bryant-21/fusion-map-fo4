@@ -11,6 +11,7 @@ namespace fo76mm::ids {
     inline constexpr REL::VariantID LocalMapSetInitialPosition{1066266, 2194679};
     inline constexpr REL::VariantID LocalMapLoadedAreaExtents{274773, 2224091};
     inline constexpr REL::VariantID LocalMapFogEnabled{819616, 2661507};
+    inline constexpr REL::VariantID LocalMapSetupFogOfWar{859982, 2194686};
     // LocalMapRenderer::Render's per-cell `AccumulateSceneFunctor::operator()` (land, statics, portals, multibounds).
     // OG 1.10.163 1DF940, NG 1.11.221 372BF0.
     inline constexpr REL::VariantID LocalMapAccumulateCell{63649, 2194693};
@@ -30,6 +31,24 @@ namespace fo76mm::ids {
     // OG 1.10.163 124A230 / 124A520, AE 1.11.240 1026AE0 / 1026DD0.
     inline constexpr REL::VariantID PlayerCameraForce1stPerson{110083, 2248340};
     inline constexpr REL::VariantID PlayerCameraForce3rdPerson{162201, 2248348};
+    // MapMarker::GetTrackingRef(ObjectRefHandle* out, const ObjectRefHandle* target, const TeleportPath*, scope (0 world,
+    // 1 local), validatePath): the ref the Pip-Boy map marks for a quest target. OG 1.10.163 AF8790, AE 1.11.240 A482A0.
+    inline constexpr REL::VariantID MapMarkerGetTrackingRef{616987, 2222688};
+    // TESQuestTarget::REF_DATA::GetReference(ObjectRefHandle* out, allowPickUpActor). OG 1.10.163 5FAF50, AE 1.11.240 6841B0.
+    inline constexpr REL::VariantID QuestTargetGetReference{1237673, 2208083};
+    // Actor::GetWalkSpeed. OG 1.10.163 D97B30, AE 1.11.240 C82CF0.
+    inline constexpr REL::VariantID ActorGetWalkSpeed{108143, 2230019};
+    // The door search PlayerCharacter::HandlePositionPlayerRequest times a fast travel with: Pathing's instance,
+    // Pathing::MakePathingLocation(BSPathingLocation* out, TESObjectREFR*), Pathing::BuildTeleportDoorPath,
+    // ~BSPathingLocation, PathingLockData(const ActorHandle*, bool) and its destructor.
+    // OG 1.10.163 data 58CD038, 768620, 76AB60, 24891C0, 779CF0, 779DB0;
+    // AE 1.11.240 data 30E54A0, 794610, 796DC0, 1DF0410, 7A0E20, 7A0F40.
+    inline constexpr REL::VariantID PathingSingleton{358426, 4796010};
+    inline constexpr REL::VariantID PathingMakeLocation{689281, 2212578};
+    inline constexpr REL::VariantID PathingBuildTeleportDoorPath{1112543, 2212598};
+    inline constexpr REL::VariantID PathingLocationDestroy{983101, 2300638};
+    inline constexpr REL::VariantID PathingLockDataCreate{708780, 2212778};
+    inline constexpr REL::VariantID PathingLockDataDestroy{1226715, 2212779};
     // WorldCameraMode: Skyrim's world-map mode, still in FO4 with no callers (docs/re/skyrim_world_map.md in the
     // toolkit). OG 1.10.163 840C60 / 840E60 / 840E00 / 841230, data 5A592B3;
     // AE 1.11.240 8354D0 / 835760 / 835700 / 835B90, data 326DA53 (bodies checked by disassembly).
@@ -38,6 +57,9 @@ namespace fo76mm::ids {
     inline constexpr REL::VariantID WorldMapUndoImmediateTransition{1058505, 2214955};
     inline constexpr REL::VariantID WorldMapDetermineMapWorld{392016, 2214960};
     inline constexpr REL::VariantID WorldMapInMapMode{1289129, 4801013};
+    // TESImageSpaceModifier::bEnable, read by Main::OnIdle_UpdateImageSpace before applying each active modifier.
+    // OG 1.10.163 36E95E8, AE 1.11.240 2EE3F70 (both read at that site).
+    inline constexpr REL::VariantID ImageSpaceModifiersEnabled{209788, 2661740};
     // BGSTerrainNode::RefreshSettings: copies the INI LOD settings, [MapMenu] uLockedTerrainLOD / uLockedObjectMapLOD
     // among them, into BGSTerrainNode::Settings, which map mode's SetMapMode / LeaveMapMode read. OG 1.10.163 7C7070,
     // AE 1.11.240 7DC0B0.
@@ -63,4 +85,6 @@ namespace fo76mm::ids {
     // BSShaderAccumulator::bSimpleWaterMode (bool): DoImmediateTransition sets it right after flagging the water
     // reflection cube map, and no undo clears it. OG 1.10.163 data 6723030, AE 1.11.240 data 3E5F510.
     inline constexpr REL::VariantID SimpleWaterMode{1424912, 2712787};
+    // BGSLocation::GetLinkedLocations(BGSKeyword&, BSTArray<BSTTuple<uint, uint>>&): every location pair linked by the keyword.
+    inline constexpr REL::VariantID LocationGetLinkedLocations{63721, 2199665};
 }

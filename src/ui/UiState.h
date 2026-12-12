@@ -3,6 +3,7 @@
 #include "fusionui/Texture.h"
 #include "map/BakedMarkers.h"
 #include "map/MapModel.h"
+#include "map/MarkerList.h"
 #include "map/view/LiveCamera.h"
 #include "map/view/Lru.h"
 #include "map/view/Markers.h"
@@ -27,15 +28,20 @@ namespace fo76mm::ui {
     struct UiState {
         view::View view;
         bool haveCentered = false;
+        float interfaceScale = 1.0F;  // the Interface scale setting as far as it fits this screen
         float footerFit = 1.0F;  // the bottom bar's shrink to fit a narrow screen (style::FooterFit)
         // Live map: the world camera's projection while the game draws the world under the map (view.live points here).
         view::LiveProjection liveProjection;
+        bool liveExpected = false, liveEntered = false;   // the map just opened and is going live; the world is in map mode
         double liveGround = 0;                  // eased ground height under the screen centre
         const WorldState* liveGroundWorld = nullptr;
 
         std::shared_ptr<const WorldState> world;             // the world the state below belongs to
         std::shared_ptr<const std::vector<Pin>> pins;
         std::shared_ptr<const ActivitiesState> activities;   // merged into `markers` with the pins
+        std::shared_ptr<const LiveMarkersState> liveMarkers;
+        std::shared_ptr<const std::vector<view::Marker>> actors;
+        LocalMarkers localMarkers;                           // the minimap and the glance, in place of `markers`
         std::vector<BakedMarker> baked;
         std::vector<view::Marker> markers;                   // MergeMarkers(world, baked, pins)
         std::unordered_set<std::string> favorites;
@@ -92,15 +98,21 @@ namespace fo76mm::ui {
 
         enum class OptionsPage { Appearance, Layers, Actors, Gameplay, Minimap };
         OptionsPage optionsPage = OptionsPage::Appearance;
+        // Fusion Settings > Fusion Map: its sub-pages in the settings sidebar.
+        enum class SettingsPage { General, FullMap, PipboyMap, Minimap, Markers, Npcs, Travel };
+        SettingsPage settingsPage = SettingsPage::General;
+        bool settingsScrollTop = false;
         bool focusOptions = false, revealOptionsFocus = false;
         bool activityPanel = false, pinList = false, options = false;
+        bool locationList = false, locationFavorites = false, locationNearest = false, focusLocations = false;
+        std::uint64_t locationShow = 0;
         double nextHudUpdate = 0;
         PlayerState minimapPlayer;
         std::unordered_map<std::string, view::minimap::Point> minimapActors;
         bool movingMinimap = false;
         view::minimap::Point minimapPosition{}, minimapGrab{};
         std::string activityMode = "quest";   // "event", "quest" or "workshop"
-        bool trackedOnly = false, sortNearest = false;
+        bool trackedOnly = false;
         bool workshopOwnedOnly = false, workshopNeedsOnly = false;
         view::WorkshopSort workshopSort = view::WorkshopSort::Shortages;
         std::optional<std::string> selectedActivity;
@@ -117,12 +129,19 @@ namespace fo76mm::ui {
         bool focusCard = false, focusPanel = false;   // a controller opened them: focus the first control
         std::optional<std::pair<std::string, Clock::time_point>> trackPending;   // "Updating..." until then
         Clock::time_point activitiesAt{}, nextActivityRefresh{};
+        // The expanded card's Vault Boy: the movie asked for, the one playing and its current frame.
+        std::string questArtAsked;
+        Clock::time_point questArtRetry{}, questArtStart{};
+        std::shared_ptr<const swf::Movie> questArtMovie;
+        fusionui::Texture questArtTexture;
+        std::uint32_t questArtTick = 0;
+        bool questArtTinted = false;
         // This world's location icon style (setWorld marker_*), changed live by the icon settings.
         double markerScale = 0.75;
-        std::string markerColor;
+        std::string markerColor, markerColorSet;
         bool markerColorize = false;
-        char colorInput[8]{};
-        bool colorInvalid = false, pickerDirty = false;
+        bool pickerDirty = false;
+        bool iconColorDirty = false;  // an icon color dragged in the picker, saved once the mouse is up
         bool uiColorDirty = false;
 
         // A left click is a release without a drag; the canvas records it, the menu code consumes it.
@@ -210,6 +229,15 @@ namespace fo76mm::ui {
         std::uint64_t respawnNotices = 0;
         bool respawnSent = false, focusRespawn = false;
         std::string respawnNotice;
+
+        struct PickPin {
+            std::string world;
+            double px = 0, py = 0;
+            std::string marker, name;  // empty unless the pin is on a location
+        };
+        std::shared_ptr<const DestinationPickState> pickSeen;
+        std::optional<PickPin> pickPin;
+        bool pickSent = false, focusPickConfirm = false;
 
         // A clicked nuke target waiting for Confirm freezes pan and zoom.
         bool nukeTargeting = false;  // model.nuke->active as of this frame, for the back stack

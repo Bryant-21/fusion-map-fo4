@@ -23,6 +23,10 @@ namespace fo76mm::live {
     // Render thread, each frame the full-screen map draws: show `pack` live (empty: not live), at `pose` once
     // framed. The game thread enters or leaves map mode to match.
     void Request(const std::string& pack, const std::optional<view::LivePose>& pose);
+    // Game thread, as the map opens: `pack` is about to show live, if it can.
+    void Expect(const std::string& pack);
+    // Render thread: the map has just opened and `pack` is not live yet, so its drawn map would only flash by.
+    bool Expected(const std::string& pack);
     // Game thread, when the map closes: back to the normal world, camera, sky and HUD, and failed packs may try again.
     void Leave();
     // Plugin load: while live, the LOD chunks under the screen's bottom corners pass the engine's 2D quick cull.

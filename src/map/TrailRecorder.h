@@ -30,6 +30,7 @@ namespace fo76mm {
         };
         Snapshot ForWorld(std::uint32_t world) const;
         std::uint64_t Revision() const;
+        std::uint64_t FogRevision() const;
         void RevealFog(std::uint32_t world, double x, double y);
         std::pair<std::vector<fog::Cell>, std::uint64_t> FogForWorld(std::uint32_t world) const;
         void WriteCoSave(const F4SE::SerializationInterface*);

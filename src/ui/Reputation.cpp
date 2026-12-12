@@ -66,17 +66,29 @@ namespace fo76mm::ui {
             const auto found = data.labels.find(key);
             return found != data.labels.end() && !found->second.empty() ? found->second : fallback;
         }
+
+        std::vector<const ReputationRow*> Rows(const MapState& model) {
+            std::vector<const ReputationRow*> rows;
+            if (!model.world || model.world->worldspace != "Appalachia" || !model.config->showReputation || model.nuke->active) return rows;
+            for (const auto& row : model.reputation->factions)
+                if ((row.code == "Crater" || row.code == "Foundation") && row.tierIndex >= 0 && row.tierIndex <= 6 &&
+                    std::isfinite(row.progress)) rows.push_back(&row);
+            return rows;
+        }
+    }
+
+    float ReputationHeight(const MapState& model, float scale) {
+        const auto rows = Rows(model);
+        if (rows.empty()) return 0;
+        const auto& source = SourceArtwork();
+        return source ? (source->headerHeight + source->rowHeight * static_cast<float>(rows.size())) * scale : 0;
     }
 
     void DrawReputation(ImDrawList* list, MapClient& client, ImVec2 bottomRight, float scale) {
         const auto& model = client.Model();
-        if (!model.world || model.world->worldspace != "Appalachia" || !model.config->showReputation || model.nuke->active) return;
-        const auto& data = *model.reputation;
-        std::vector<const ReputationRow*> rows;
-        for (const auto& row : data.factions)
-            if ((row.code == "Crater" || row.code == "Foundation") && row.tierIndex >= 0 && row.tierIndex <= 6 &&
-                std::isfinite(row.progress)) rows.push_back(&row);
+        const auto rows = Rows(model);
         if (rows.empty()) return;
+        const auto& data = *model.reputation;
         const auto& source = SourceArtwork();
         if (!source) return;
         const auto& a = *source;

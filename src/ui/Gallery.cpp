@@ -169,7 +169,7 @@ namespace fo76mm::ui {
 
             auto* list = ImGui::GetWindowDrawList();
             const ImVec2 max{at.x + width, at.y + height};
-            list->AddRectFilled(at, max, hot ? kCardHot : kCard);
+            list->AddRectFilled(at, max, theme::Fill(hot ? kCardHot : kCard, hot));
             list->AddRect(at, max, hot ? fusionui::kit::Accent() : theme::Edge(), 0, 0, 2);
             const ImVec2 imageMin{at.x + padding, at.y + padding}, imageMax{imageMin.x + imageW, imageMin.y + imageH};
             list->AddRectFilled(imageMin, imageMax, kImageBack);
@@ -206,7 +206,9 @@ namespace fo76mm::ui {
 
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({frame.width, frame.height});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
             ImGui::Begin("##photoGalleryBackdrop", nullptr, kPlain | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+            ImGui::PopStyleVar();
             {
                 auto* list = ImGui::GetWindowDrawList();
                 list->AddRectFilled({0, 0}, {frame.width, frame.height}, kBackdrop);
@@ -226,8 +228,8 @@ namespace fo76mm::ui {
                 ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
                 const bool canFocus = !ImGui::IsWindowAppearing();
                 auto* list = ImGui::GetWindowDrawList();
-                list->AddRectFilled(panelMin, panelMax, kPanel);
-                list->AddRect({panelMin.x + 4.5F, panelMin.y + 4.5F}, {panelMax.x - 4.5F, panelMax.y - 4.5F}, kInset, 0, 0, 5);
+                list->AddRectFilled(panelMin, panelMax, theme::Fill(kPanel));
+                list->AddRect({panelMin.x + 4.5F, panelMin.y + 4.5F}, {panelMax.x - 4.5F, panelMax.y - 4.5F}, theme::Fill(kInset, true), 0, 0, 5);
                 list->AddRect(panelMin, panelMax, theme::Edge(), 0, 0, 2);
 
                 const ImVec2 origin = ImGui::GetCursorScreenPos();

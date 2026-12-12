@@ -3,10 +3,10 @@
 [Pipboy]
 # Experimental map inside the Pip-Boy, with native pan and zoom controls.
 Enabled = true
-# What M (or holding Start on a controller) opens: "fullscreen" for the full-screen map, "pipboy" to raise the
-# arm and show the map on the Pip-Boy while the game keeps running (in power armor, the open gauntlet with the map
-# floating above the palm), "standard" to leave M to the game's own Pip-Boy map key (holding Start still opens the
-# full-screen map). Map Options -> Gameplay overrides this.
+# What M (Open map in Fusion Settings -> Keybindings) and the controller button (hold Start, unless rebound there) open: "fullscreen"
+# for the full-screen map, "pipboy" to raise the arm and show the map on the Pip-Boy while the game keeps running (in
+# power armor, the open gauntlet with the map floating above the palm), "standard" to leave M to the game's own Pip-Boy
+# map key (the controller button still opens the full-screen map). Map Options -> Gameplay overrides this.
 MOpens = "fullscreen"
 
 [Debug]

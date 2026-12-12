@@ -117,7 +117,7 @@ namespace fo76mm::ui {
                 const auto label = view::ZoneLabel(zone.label, zone.remaining, zone.inbound);
                 const ImVec2 text = bold->CalcTextSizeA(size, FLT_MAX, 0, label.c_str());
                 const float width = text.x + 20 * px, y = c.y + 40 * px;
-                list->AddRectFilled({c.x - width / 2, y - 15 * px}, {c.x + width / 2, y + 15 * px}, kLabelFill);
+                list->AddRectFilled({c.x - width / 2, y - 15 * px}, {c.x + width / 2, y + 15 * px}, ui::theme::Fill(kLabelFill));
                 list->AddText(bold, size, {c.x - text.x / 2, y - text.y / 2}, fusionui::kit::Accent(), label.c_str());
             }
         }

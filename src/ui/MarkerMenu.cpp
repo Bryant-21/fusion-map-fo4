@@ -46,7 +46,7 @@ namespace fo76mm::ui {
             return hits;
         }
 
-        void OpenLocationMenu(UiState& s, const MapState& model, const view::Marker& m, float x, float y, view::Viewport vp) {
+        void BuildLocationMenu(UiState& s, const MapState& model, const view::Marker& m, float x, float y, view::Viewport vp) {
             if (m.kind == view::MarkerKind::Pin) {
                 OpenPinEditor(s, m.px, m.py, m.name, PinIdOf(m), m.pinCategory);
                 return;
@@ -76,7 +76,7 @@ namespace fo76mm::ui {
             if (!m.interior.empty()) {
                 items.push_back({i18n::Text("Fast Travel: Exterior"), canTravel, [&s, model, m] { TravelTo(s, model, m, false); }, true});
                 items.push_back({i18n::Format("Fast Travel: {}", m.interior), canTravel, [&s, model, m] { TravelTo(s, model, m, true); }, true});
-            } else {
+            } else if (m.id != view::PowerArmorId) {
                 items.push_back({i18n::Text("Fast Travel"), canTravel, [&s, model, m] { TravelTo(s, model, m, false); }, true});
             }
             const auto afterTravel = static_cast<std::ptrdiff_t>(items.size());
@@ -98,7 +98,7 @@ namespace fo76mm::ui {
                 items.insert(items.begin() + afterTravel, {abandon ? i18n::Format("Resume raid: {}", raid->label) : i18n::Format("Start raid: {}", raid->label), ready, launch(raid->id)});
             }
             if (CanFavorite(m)) items.push_back({IsFavorite(s, m) ? i18n::Text("Remove Favorite") : i18n::Text("Add Favorite"), true, [&s, m] { ToggleFavorite(s, m); }});
-            OpenMenu(s, x, y, view::TipText(m, vis), std::move(items));
+            OpenMenu(s, x, y, view::TipText(m, vis, MakeClock(model)), std::move(items));
             if (canTravel && model.preferences->paidTravel && !model.config->freeTravel) {
                 s.menu->travelRequest = ++s.travelSequence;
                 Native("fullScreenMapTravel", nlohmann::json{{"id", m.id}, {"world", s.world->id},
@@ -168,6 +168,10 @@ namespace fo76mm::ui {
             }
             OpenMapMenu(s, click.x, click.y);
         }
+    }
+
+    void OpenLocationMenu(UiState& s, const MapState& model, const view::Marker& m, float x, float y, view::Viewport vp) {
+        BuildLocationMenu(s, model, m, x, y, vp);
     }
 
     bool WaypointAt(const UiState& s, float x, float y, float scale) {

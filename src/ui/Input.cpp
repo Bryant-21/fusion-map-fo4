@@ -1,5 +1,6 @@
 #ifndef FUSIONMAP_PREVIEW
 #include "pch.h"
+#include "fusionui/Keybindings.h"
 #endif
 #include "fusionui/Kit.h"
 #include "core/PadCursor.h"
@@ -28,6 +29,18 @@ namespace fo76mm::ui {
         }
 
         bool Pressed(ImGuiKey key) { return ImGui::IsKeyPressed(key, false); }
+
+        // The keyboard map key, as rebound on the Keybindings page, with its modifiers.
+        bool MapKeyDown() {
+#ifdef FUSIONMAP_PREVIEW
+            return ImGui::IsKeyDown(ImGuiKey_M);
+#else
+            const auto [key, modifiers] = fusionui::keys::CurrentHotkey("FusionMap", "OpenMapKey");
+            const auto down = [](int vk) { return (::GetAsyncKeyState(vk) & 0x8000) != 0; };
+            if (key <= 0 || key >= 256 || !down(key)) return false;
+            return !modifiers || modifiers == ((down(VK_SHIFT) ? 1 : 0) | (down(VK_CONTROL) ? 2 : 0) | (down(VK_MENU) ? 4 : 0));
+#endif
+        }
 
         // Keyboard or D-pad navigation is walking a panel, so arrows and Space belong to it.
         bool Navigating() { return GImGui->NavCursorVisible && GImGui->NavId != 0; }
@@ -115,7 +128,7 @@ namespace fo76mm::ui {
         }
         // Right stick moves the cursor, left stick pans. Speeds are per 1080 lines so they feel the same at any resolution.
         const float scale = std::max(1.0F, frame.height / 1080.0F);
-        const float cursorSpeed = tuning.cursorSpeed * static_cast<float>(client.Model().config->cursorSpeed) * scale;
+        const float cursorSpeed = tuning.cursorSpeed * fusionui::common::PointerMultiplier() * scale;
         const auto velocity = fusionui::core::StickVelocity({frame.rightStickX, frame.rightStickY}, cursorSpeed, tuning);
         if (velocity.x != 0 || velocity.y != 0) {
             const auto pos = fusionui::core::ClampCursor({s.padX + velocity.x * dt, s.padY + velocity.y * dt},
@@ -159,19 +172,21 @@ namespace fo76mm::ui {
         }
         // In the Pip-Boy, Back with nothing open and M / View belong to the Pip-Boy.
         const bool pipboy = client.IsPipboy();
-        // M toggles the map like it opens it; M is text while a field has focus. The press that opened the map
+        // The map key toggles the map like it opens it; it is text while a field has focus. The press that opened the map
         // reaches its first frames, so it must not close it again. View stays FO4's camera toggle; B closes.
         if (s.armedShow != model.showCount) {
             s.armedShow = model.showCount;
             s.toggleArmed = false;
             s.startArmed = false;
         }
-        const bool toggled = !pipboy && s.toggleArmed && Pressed(ImGuiKey_M) && !typing;
-        if (!ImGui::IsKeyDown(ImGuiKey_M)) s.toggleArmed = true;
+        const bool mapKey = MapKeyDown();
+        const bool toggled = !pipboy && s.toggleArmed && mapKey && !typing;
+        s.toggleArmed = !mapKey;
         if (!ImGui::IsKeyDown(ImGuiKey_GamepadStart)) s.startArmed = true;
         // During a Tales respawn choice, back and close take the nearest safe location; Tales then closes the map.
         if ((back && !pipboy) || toggled) {
             if (RespawnActive(model)) CancelRespawn();
+            else if (back && DestinationPickActive(model)) CancelDestinationPick();
             else Native("fullScreenMapClose");
             return;
         }
@@ -190,18 +205,24 @@ namespace fo76mm::ui {
             CycleWorld(s, model, -1);
         if (Pressed(ImGuiKey_GamepadR2) || Pressed(ImGuiKey_Period) || (Pressed(ImGuiKey_RightArrow) && !navigating))
             CycleWorld(s, model, 1);
-        if (Pressed(ImGuiKey_GamepadFaceLeft) || Pressed(ImGuiKey_E)) ToggleActivities(s, model);
+        // An interior has no other maps, so the triggers are free for its floors.
+        if (Pressed(ImGuiKey_GamepadL2) || (Pressed(ImGuiKey_PageDown) && !navigating)) StepFloor(model, "down");
+        if (Pressed(ImGuiKey_GamepadR2) || (Pressed(ImGuiKey_PageUp) && !navigating)) StepFloor(model, "up");
+        if (Pressed(ImGuiKey_Home) && !navigating) StepFloor(model, "all");
+        const bool picking = DestinationPickActive(model);
+        if (!picking && (Pressed(ImGuiKey_GamepadFaceLeft) || Pressed(ImGuiKey_E))) ToggleActivities(s, model);
         // ↑ expands World Activity, ↓ collapses then closes it. While a panel is being walked, arrows move focus.
-        if (!navigating && Pressed(ImGuiKey_UpArrow)) ExpandActivities(s, true);
-        if (!navigating && Pressed(ImGuiKey_DownArrow)) ExpandActivities(s, false);
+        if (!picking && !navigating && Pressed(ImGuiKey_UpArrow)) ExpandActivities(s, true);
+        if (!picking && !navigating && Pressed(ImGuiKey_DownArrow)) ExpandActivities(s, false);
         const bool arrow = Pressed(ImGuiKey_LeftArrow) || Pressed(ImGuiKey_RightArrow) || Pressed(ImGuiKey_UpArrow) ||
                            Pressed(ImGuiKey_DownArrow);
         if (arrow && !navigating) {
             ImGui::SetNavCursorVisible(false);
             s.navWalking = false;
         }
-        if ((s.startArmed && Pressed(ImGuiKey_GamepadStart)) || Pressed(ImGuiKey_O)) ToggleOptions(s);
-        if (Pressed(ImGuiKey_T) && !pipboy) OpenPhotoMode(s, model);
+        if (!picking && ((s.startArmed && Pressed(ImGuiKey_GamepadStart)) || Pressed(ImGuiKey_O))) ToggleOptions(s);
+        if (Pressed(ImGuiKey_L) && !pipboy && !picking) ToggleLocations(s, true);
+        if (Pressed(ImGuiKey_T) && !pipboy && !picking) OpenPhotoMode(s, model);
 
         const bool zoomIn = Pressed(ImGuiKey_GamepadR1) || Pressed(ImGuiKey_Equal) || Pressed(ImGuiKey_KeypadAdd);
         const bool zoomOut = Pressed(ImGuiKey_GamepadL1) || Pressed(ImGuiKey_Minus) || Pressed(ImGuiKey_KeypadSubtract);

@@ -44,6 +44,7 @@ namespace fo76mm {
     void TrailRecorder::Clear() { ready_ = false; std::scoped_lock lock(mutex_); history_.Clear(); fog_.Clear(); }
     void TrailRecorder::ClearWorld(std::uint32_t world) { std::scoped_lock lock(mutex_); history_.ClearWorld(world); }
     std::uint64_t TrailRecorder::Revision() const { std::scoped_lock lock(mutex_); return history_.Revision(); }
+    std::uint64_t TrailRecorder::FogRevision() const { std::scoped_lock lock(mutex_); return fog_.Revision(); }
 
     void TrailRecorder::RevealFog(std::uint32_t world, double x, double y) {
         std::scoped_lock lock(mutex_);

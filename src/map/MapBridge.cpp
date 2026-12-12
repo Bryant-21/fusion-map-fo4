@@ -8,6 +8,8 @@
 #include "map/SurvivalTravelPolicy.h"
 #include "map/DiscoveryTracker.h"
 #include "map/DynamicMarkers.h"
+#include "map/EnemyLevels.h"
+#include "map/MarkerColorFiles.h"
 #include "map/MapMarkerPresentation.h"
 #include "map/MapTransform.h"
 #include "map/MapOverlayData.h"
@@ -16,17 +18,21 @@
 #include "map/TrailRecorder.h"
 #include "map/EventMapData.h"
 #include "map/MapPreferences.h"
+#include "map/CharacterInfo.h"
 #include "map/UiSettingsFile.h"
 #include "map/MapViewState.h"
 #include "map/QuestMarkerPresentation.h"
+#include "map/QuestArt.h"
+#include "map/QuestTargetIndex.h"
 #include "map/TextEncoding.h"
-#include "map/TravelTime.h"
+#include "map/TravelEstimator.h"
 #include "map/TravelPayment.h"
 #include "map/MissionMenu.h"
 #include "map/PhotoGallery.h"
 #include "map/ChallengeMenu.h"
 #include "map/Waypoint.h"
 #include "map/MapModel.h"
+#include "map/InteriorFloors.h"
 #include "map/InteriorMap.h"
 #include "map/LiveMap.h"
 #include "map/RealtimePipboy.h"
@@ -38,6 +44,7 @@
 #include "ui/Views.h"
 #include "fusionui/FusionUI.h"
 #include "fusionui/Common.h"
+#include "fusionui/Paths.h"
 #include "fusionui/Tasks.h"
 #include "Config.h"
 #include "Paths.h"
@@ -45,9 +52,12 @@
 #include <nlohmann/json.hpp>
 #include <RE/H/HUDMenuUtils.h>
 #include <RE/B/BGSRefAlias.h>
+#include <charconv>
 #include <cmath>
 #include <numbers>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace RE::BSScript { IStackCallbackFunctor::~IStackCallbackFunctor() = default; }
 
@@ -116,10 +126,15 @@ namespace fo76mm {
         // map offers both destinations.
         RE::TESObjectREFR* InteriorTravelPoint(RE::TESObjectREFR* marker) {
             auto* data = RE::TESDataHandler::GetSingleton();
-            static auto* linkedTravel = data ? data->LookupForm<RE::BGSKeyword>(0x632375, "SeventySix.esm") : nullptr;
-            auto* point = marker && linkedTravel ? marker->GetLinkedRef(linkedTravel) : nullptr;
-            auto* cell = point ? point->GetParentCell() : nullptr;
-            return cell && cell->IsInterior() && !point->IsDisabled() ? point : nullptr;
+            static const std::array<RE::BGSKeyword*, 2> linkedTravel{
+                data ? data->LookupForm<RE::BGSKeyword>(0x632375, "SeventySix.esm") : nullptr,
+                data ? data->LookupForm<RE::BGSKeyword>(0xA95, "B21_Vehicles.esp") : nullptr};
+            for (auto* keyword : linkedTravel) {
+                auto* point = marker && keyword ? marker->GetLinkedRef(keyword) : nullptr;
+                auto* cell = point ? point->GetParentCell() : nullptr;
+                if (cell && cell->IsInterior() && !point->IsDisabled()) return point;
+            }
+            return nullptr;
         }
 
         std::string InteriorTravelName(RE::TESObjectREFR* point) {
@@ -164,46 +179,16 @@ namespace fo76mm {
             return handle.get_handle();
         }
 
-        enum class FastTravelBlockReason {
-            kNone,
-            kCombat,
-            kDisabled
-        };
-
         bool travelFromAllInteriors = false;
         // Skips Survival's list of allowed destinations.
         bool survivalFastTravel = false;
 
-        FastTravelBlockReason FastTravelBlockReasonFor(RE::PlayerCharacter* pc) {
-            if (!pc) return FastTravelBlockReason::kDisabled;
-            auto* cell = pc->GetParentCell();
-            if (!cell || !(map_cell::AllowsFastTravel(cell->cellFlags.underlying()) || (travelFromAllInteriors && cell->IsInterior())))
-                return FastTravelBlockReason::kDisabled;
-            if (pc->IsInCombat()) return FastTravelBlockReason::kCombat;
-
-            auto* input = RE::BSInputEnableManager::GetSingleton();
-            if (!input) return FastTravelBlockReason::kNone;
-
-            using OtherFlag = RE::OtherInputEvents::OTHER_EVENT_FLAG;
-            const RE::BSAutoLock lock(input->cacheLock);
-            if (input->forceOtherInputEventsFlags.all(OtherFlag::kFastTravel)) {
-                return FastTravelBlockReason::kNone;
-            }
-            return input->cachedOtherInputEventsFlags.all(OtherFlag::kFastTravel) ?
-                FastTravelBlockReason::kNone :
-                FastTravelBlockReason::kDisabled;
-        }
-
-        const char* FastTravelBlockReasonName(FastTravelBlockReason reason) {
-            switch (reason) {
-            case FastTravelBlockReason::kCombat: return "combat";
-            case FastTravelBlockReason::kDisabled: return "disabled";
-            default: return "none";
-            }
-        }
-
+        // Only the cell greys the map out. Everything else that can change while the map is open (hostiles near, a
+        // script block, weight) is asked of the engine on the click, so the player reads its reason.
         bool FastTravelAllowedNow() {
-            return FastTravelBlockReasonFor(RE::PlayerCharacter::GetSingleton()) == FastTravelBlockReason::kNone;
+            const auto* pc = RE::PlayerCharacter::GetSingleton();
+            const auto* cell = pc ? pc->GetParentCell() : nullptr;
+            return cell && (map_cell::AllowsFastTravel(cell->cellFlags.underlying()) || (travelFromAllInteriors && cell->IsInterior()));
         }
 
         // The engine's own refusal text, e.g. "You are carrying too much to fast travel."; empty when travel may start.
@@ -546,6 +531,82 @@ namespace fo76mm {
             return world == root;
         }
 
+        // The engine keeps every running quest's targets current; only its map markers are limited to tracked quests.
+        std::unordered_map<std::uint32_t, std::vector<RE::ObjectRefHandle>> InactiveQuestTargets(bool local) {
+            static REL::Relocation<RE::ObjectRefHandle* (*)(const RE::TESQuestTarget::REF_DATA*, RE::ObjectRefHandle*, bool)> getReference{
+                ids::QuestTargetGetReference};
+            static REL::Relocation<RE::ObjectRefHandle* (*)(RE::ObjectRefHandle*, const RE::ObjectRefHandle*, const RE::TeleportPath*,
+                std::int32_t, bool)> getTrackingRef{ids::MapMarkerGetTrackingRef};
+            std::unordered_map<std::uint32_t, std::vector<RE::ObjectRefHandle>> found;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player) return found;
+            RE::BSAutoLock<RE::BSSpinLock> lock(player->questTargetLock);
+            for (const auto& item : player->objectives) {
+                const auto* objective = item.objective;
+                auto* quest = objective ? objective->ownerQuest : nullptr;
+                if (!quest || quest->GetActive() || item.instanceID != quest->currentInstanceID ||
+                    item.enstanceState.get() != RE::QUEST_OBJECTIVE_STATE::kDisplayed || !objective->targets) continue;
+                const auto current = player->questTargets.find(quest);
+                if (current == player->questTargets.end() || !current->second) continue;
+                for (std::uint32_t i = 0; i < objective->numTargets; ++i) {
+                    const auto* target = objective->targets[i];
+                    if (!target || std::find(current->second->begin(), current->second->end(), target) == current->second->end()) continue;
+                    for (const auto* data : target->target) {
+                        if (!data) continue;
+                        RE::ObjectRefHandle reference, marked;
+                        getReference(data, &reference, true);
+                        getTrackingRef(&marked, &reference, &data->teleportPath, local ? 1 : 0, true);
+                        auto& handles = found[quest->GetFormID()];
+                        if (HandleValue(marked) && std::ranges::none_of(handles, [&](auto handle) { return HandleValue(handle) == HandleValue(marked); }))
+                            handles.push_back(marked);
+                    }
+                }
+            }
+            return found;
+        }
+
+        // Where the Pip-Boy map marks the last-used power armor: the frame, or the way to it.
+        RE::NiPointer<RE::TESObjectREFR> PowerArmorMarkerRef(const RE::NiPointer<RE::TESObjectREFR>& frame, bool local) {
+            static REL::Relocation<RE::ObjectRefHandle* (*)(RE::ObjectRefHandle*, const RE::ObjectRefHandle*, const RE::TeleportPath*,
+                std::int32_t, bool)> getTrackingRef{ids::MapMarkerGetTrackingRef};
+            if (!local && frame->GetWorldSpace()) return frame;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            RE::ObjectRefHandle marked;
+            getTrackingRef(&marked, &player->lastUsedPowerArmor, player->lastUsedPowerArmorMarkerPath, local ? 1 : 0, false);
+            return marked.get();
+        }
+
+        // Where the frame's outdoor marker stood last: its handle stops resolving once it unloads.
+        struct ParkedArmor {
+            std::uint32_t handle = 0, world = 0;
+            double x = 0, y = 0;
+        } parkedArmor;
+
+        void RememberPowerArmor() {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            const auto frame = player ? player->lastUsedPowerArmor.get() : nullptr;
+            if (!frame) return;
+            parkedArmor = {};
+            if (frame->IsDisabled() || frame->IsDeleted()) return;
+            const auto ref = PowerArmorMarkerRef(frame, false);
+            if (auto* world = ref ? ref->GetWorldSpace() : nullptr)
+                parkedArmor = {HandleValue(player->lastUsedPowerArmor), world->GetFormID(), ref->GetPositionX(), ref->GetPositionY()};
+        }
+
+        // The player's objective list, which saves keep, gains new objectives at its end.
+        std::unordered_map<std::uint32_t, int> QuestRecency() {
+            std::unordered_map<std::uint32_t, int> recency;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player) return recency;
+            RE::BSAutoLock<RE::BSSpinLock> lock(player->questTargetLock);
+            int index = 0;
+            for (const auto& item : player->objectives) {
+                if (const auto* quest = item.objective ? item.objective->ownerQuest : nullptr) recency[quest->GetFormID()] = index;
+                ++index;
+            }
+            return recency;
+        }
+
         bool ProjectFromParentMap(RE::TESWorldSpace* world, RE::TESWorldSpace* root,
                                   double& wx, double& wy) {
             std::vector<RE::TESWorldSpace*> children;
@@ -563,6 +624,24 @@ namespace fo76mm {
             return true;
         }
 
+        RE::TESObjectREFR* FindMapMarker(const MapPack& pack, std::uint32_t objid, RE::TESWorldSpace*& markerWorld) {
+            auto* mapRoot = MapRegistry::Get().WorldForPack(&pack);
+            if (!mapRoot) return nullptr;
+            const auto worlds = pack.nativeDiscovery ? MapWorldspaces(mapRoot) : std::vector<RE::TESWorldSpace*>{mapRoot};
+            for (auto* world : worlds) {
+                auto* cell = world->persistentCell;
+                if (!cell) continue;
+                for (const auto& ptr : cell->references) {
+                    RE::TESObjectREFR* ref = ptr.get();
+                    if (ref && ref->GetMapMarkerData() && (ref->GetFormID() & 0xFFFFFF) == objid) {
+                        markerWorld = world;
+                        return ref;
+                    }
+                }
+            }
+            return nullptr;
+        }
+
         struct UiSettings {
             std::string mapMode{kDefaultMapMode};
             bool crt{false};
@@ -576,12 +655,11 @@ namespace fo76mm {
             bool activityOpen{true};
             bool showReputation{true};
             std::string activityTab;
-            int cursorSpeed{150};   // percent
         };
 
         struct MarkerStyleSettings {
             double scale{1.0};
-            std::string color;
+            std::string color, colorSet;
             bool colorize{false};
         };
 
@@ -711,6 +789,7 @@ namespace fo76mm {
             if (const auto color = document.TryGetString(section, "Color"))
                 settings.color = *color == "pipboy" ? std::string{} : *color;
             settings.colorize = document.GetBool(section, "Colorize", false);
+            settings.colorSet = document.GetString(section, "ColorSet", {});
             return settings;
         }
 
@@ -721,7 +800,7 @@ namespace fo76mm {
             const auto section = MarkerSettingsSection(worldspace);
             if (json.value("reset", false))
                 return ui_settings::Update(UiSettingsPath(), [&](cfg::Document& document) {
-                    for (const auto* key : {"Scale", "Color", "Colorize"}) document.Remove(section, key);
+                    for (const auto* key : {"Scale", "Color", "Colorize", "ColorSet"}) document.Remove(section, key);
                 });
 
             std::optional<double> scale;
@@ -734,13 +813,20 @@ namespace fo76mm {
                 color = it->get<std::string>();
             std::optional<bool> colorize;
             if (auto it = json.find("colorize"); it != json.end() && it->is_boolean()) colorize = it->get<bool>();
-            if (!scale && !color && !colorize) return false;
+            std::optional<std::string> colorSet;
+            if (auto it = json.find("colorSet"); it != json.end() && it->is_string() && it->get_ref<const std::string&>().size() <= 256)
+                colorSet = it->get<std::string>();
+            if (!scale && !color && !colorize && !colorSet) return false;
             return ui_settings::Update(UiSettingsPath(), [&](cfg::Document& document) {
                 if (scale) document.Set(section, "Scale", *scale);
                 if (color) document.Set(section, "Color", *color);
                 if (colorize) document.Set(section, "Colorize", *colorize);
+                if (colorSet && colorSet->empty()) document.Remove(section, "ColorSet");
+                else if (colorSet) document.Set(section, "ColorSet", *colorSet);
             });
         }
+
+        void ReloadMarkerColors() { marker_colors::Reload(fusionui::PluginAssetDir() / "colors"); }
 
         std::optional<UiSettings> LoadUiSettings() {
             const auto path = UiSettingsPath();
@@ -767,9 +853,6 @@ namespace fo76mm {
             settings.fastTravelAll = flag("FastTravelAll", false);
             settings.activityOpen = flag("ActivityOpen", true);
             settings.showReputation = flag("ShowReputation", true);
-            settings.cursorSpeed = number("CursorSpeed", 150);
-            // Every FusionUI view's controller pointer follows the map's cursor speed.
-            fusionui::common::SetPointerMultiplier(static_cast<float>(settings.cursorSpeed) / 100.0F);
             const auto tab = document.GetString("Map", "ActivityTab", "");
             if (tab == "quest" || tab == "event" || tab == "workshop") settings.activityTab = tab;
             return settings;
@@ -789,10 +872,9 @@ namespace fo76mm {
                 key = "ActivityTab";
                 store = [=](cfg::Document& d) { d.Set("Map", key, tab); };
             } else if (name == "cursorSpeed" && value.is_number()) {
-                key = "CursorSpeed";
-                const int speed = std::clamp(static_cast<int>(std::lround(value.get<double>() * 100)), 50, 400);
-                store = [=](cfg::Document& d) { d.Set("Map", key, speed); };
+                // Shared with every Fusion menu, so it isn't the map's own setting.
                 fusionui::common::SetPointerMultiplier(static_cast<float>(value.get<double>()));
+                return true;
             } else if ((name == "topoInterval" || name == "topoRelief" || name == "topoLight") && value.is_number()) {
                 const double number = value.get<double>();
                 if (!std::isfinite(number)) return false;
@@ -1039,10 +1121,12 @@ namespace fo76mm {
         fusionui::Register(ui::MapClient::Settings(), {.name = "FusionMapSettings", .pausesGame = true,
             .settings = true, .settingsLabel = "Fusion Map", .settingsIcon = "\xEF\x89\xB9", .settingsCategory = "Fusion",
             .settingsReset = [] { ui::RequestSettingsReset(); }});
+        fusionui::SetSettingsIndex(ui::MapClient::Settings(), ui::SettingsIndex());
         fusionui::Register(ui::MapClient::Minimap(), {.name = "FusionMapMinimap", .modal = false,
             .padPointer = false, .scaleWithResolution = false});
         fusionui::Open(ui::MapClient::Minimap());
         interior::Install();
+        ReloadMarkerColors();
         PushMapPreferences();
     }
 
@@ -1056,7 +1140,9 @@ namespace fo76mm {
             {"fullScreenMapLaunchMission", &MissionThunk},
             {"fullScreenMapChallenges", &ChallengesThunk},
             {"fullScreenMapPhotoGallery", &PhotoGalleryThunk},
+            {"fullScreenMapQuestArt", &quest_art::Load},
             {"fullScreenMapRespawn", &RespawnThunk},
+            {"fullScreenMapDestination", +[](const char* value) { MapBridge::Get().DestinationPick(value ? value : ""); }},
             {"fullScreenMapAddWaypoint", &AddWaypointThunk},
             {"fullScreenMapClearWaypoint", &ClearWaypointThunk},
             {"fullScreenMapNukeTargetConfirm", &NukeTargetConfirmThunk},
@@ -1064,6 +1150,7 @@ namespace fo76mm {
             {"fullScreenMapSetSetting", &SettingsThunk},
             {"fullScreenMapRefreshSettings", +[](const char*) { MapBridge::Get().RefreshSettings(); }},
             {"fullScreenMapUpdateHud", +[](const char*) { MapBridge::Get().UpdateHudMap(); }},
+            {"fullScreenMapFloor", +[](const char* step) { MapBridge::Get().StepFloor(step ? step : ""); }},
             {"fullScreenMapToggleInterior", +[](const char*) { MapBridge::Get().ToggleInteriorMap(); }},
             {"fullScreenMapRefreshActivities", &ActivitiesThunk},
             {"fullScreenMapEditPin", &PinThunk},
@@ -1096,12 +1183,12 @@ namespace fo76mm {
             menus->GetMenuOpen<RE::LoadingMenu>() || menus->GetMenuOpen<RE::MainMenu>() ||
             (!fullRender && (open_ || menus->menuMode || menus->GetMenuOpen<RE::PipboyMenu>())) ||
             !cell || !cell->IsAttached() || !player->Get3D() || player->IsDead(false)) {
-            model.Apply("setPlayer", R"({"show":false})");
+            model.SetPlayer({});
             interior::Request(0);
             return;
         }
-        const auto previous = model.Snapshot();
-        bool changed = !previous.world || !hud.world_;
+        bool changed = !model.HasWorld() || !hud.world_;
+        int floor = -1;
         if (cell->IsInterior()) {
             // shortcut: one capture serves the minimap and the glance, so a HUD minimap shown while the arm is up
             // draws the glance's style; give each its own capture if that matters.
@@ -1110,12 +1197,14 @@ namespace fo76mm {
                 fullInterior && settings.preferences->fogOfWar);
             const auto surface = interior::Snapshot();
             if (surface.cell != cell->GetFormID()) {
-                model.Apply("setPlayer", R"({"show":false})");
+                model.SetPlayer({});
                 return;
             }
             changed = changed || hud.interiorCell_ != surface.cell || hud.affine_.worldLeft != surface.left || hud.affine_.worldTop != surface.top ||
                 hud.interiorPack_.mapW != surface.pixelsX || hud.interiorPack_.mapH != surface.pixelsY;
             hud.interiorCell_ = surface.cell;
+            hud.floorCuts_ = surface.floorCuts;
+            floor = surface.floor;
             hud.interiorPack_.id = hud.interiorPack_.worldspace = hud.interiorPack_.imageRel = "interior:" + std::to_string(surface.cell);
             hud.interiorPack_.title = PipboyGameString(cell->GetFullName());
             if (hud.interiorPack_.title.empty()) hud.interiorPack_.title = i18n::Text("Interior map");
@@ -1129,7 +1218,7 @@ namespace fo76mm {
                 model.Apply("setWorld", nlohmann::json{{"id", hud.world_->id}, {"image", hud.world_->imageRel},
                     {"title", hud.world_->title}, {"map_w", surface.pixelsX}, {"map_h", surface.pixelsY},
                     {"worldspace", hud.world_->worldspace}, {"marker_settings_key", hud.world_->worldspace},
-                    {"marker_scale", style.scale}, {"marker_color", style.color}, {"marker_colorize", style.colorize},
+                    {"marker_scale", style.scale}, {"marker_color", style.color}, {"marker_colorize", style.colorize}, {"marker_color_set", style.colorSet},
                     {"saved_view", map_view::Load(UiSettingsPath(), hud.world_->id)},
                     {"world_bounds", {{"left", surface.left}, {"top", surface.top},
                         {"right", surface.left + surface.width}, {"bottom", surface.top - surface.height}}}}.dump());
@@ -1140,9 +1229,10 @@ namespace fo76mm {
             const auto* world = MapRegistry::Get().Current();
             changed = changed || hud.world_ != world || hud.interiorCell_ != 0;
             hud.interiorCell_ = 0;
+            hud.floorCuts_.clear();
             if (!world || !hud.ResolveTransform(world)) {
                 interior::Request(0);
-                model.Apply("setPlayer", R"({"show":false})");
+                model.SetPlayer({});
                 return;
             }
             const bool glance = realtime_pipboy::Raised();
@@ -1157,8 +1247,14 @@ namespace fo76mm {
         if (changed) {
             hud.nextHudActors_ = hud.nextHudQuests_ = {};
             hud.trailWorld_ = nullptr;
+            hud.doorInputs_ = {};
+            hud.doors_.clear();
         }
         hud.open_ = fullInterior;
+        if (auto floors = nlohmann::json{{"count", hud.floorCuts_.size() + 1}, {"shown", floor}}.dump(); floors != hud.lastFloors_) {
+            hud.lastFloors_ = std::move(floors);
+            model.Apply("setFloors", hud.lastFloors_);
+        }
         hud.PushPlayer();
         const auto now = std::chrono::steady_clock::now();
         if (now >= hud.nextHudQuests_) {
@@ -1166,9 +1262,18 @@ namespace fo76mm {
             if (fullInterior) PushStatus();
             auto markers = hud.interiorCell_ ? hud.InteriorMarkers() : nlohmann::json::array();
             auto entries = hud.EnumerateActivities(markers);
-            hud.lastActivities_ = nlohmann::json{{"world", hud.world_->id}, {"entries", entries}, {"markers", markers},
+            if (!hud.interiorCell_ && settings.preferences->outdoorDoors) {
+                auto doors = hud.OutdoorDoors(settings.preferences->outdoorDoorRange,
+                    settings.config->layers.quests ? markers : nlohmann::json::array());
+                // First, so quest targets draw over them.
+                markers.insert(markers.begin(), doors.begin(), doors.end());
+            }
+            auto activities = nlohmann::json{{"world", hud.world_->id}, {"entries", entries}, {"markers", markers},
                 {"missions", missions::Snapshot()}, {"challenges", challenges::Summary()}}.dump();
-            model.Apply("setActivities", hud.lastActivities_);
+            if (activities != hud.lastActivities_) {
+                hud.lastActivities_ = std::move(activities);
+                model.Apply("setActivities", hud.lastActivities_);
+            }
             hud.PushWaypoint();
             if (!hud.interiorCell_) {
                 hud.PushDiscovery();
@@ -1178,8 +1283,21 @@ namespace fo76mm {
         }
         if (now >= hud.nextHudActors_) {
             hud.nextHudActors_ = now + std::chrono::milliseconds(100);
-            model.Apply("setHudActors", nlohmann::json{{"world", hud.world_->id}, {"actors", hud.EnumerateNearbyActors()}}.dump());
+            auto actors = nlohmann::json{{"world", hud.world_->id}, {"actors", hud.EnumerateNearbyActors()}}.dump();
+            if (actors != hud.lastActors_) {
+                hud.lastActors_ = std::move(actors);
+                model.Apply("setHudActors", hud.lastActors_);
+            }
         }
+    }
+
+    void MapBridge::TagFloor(nlohmann::json& marker, float z) const {
+        if (!floorCuts_.empty()) marker["floor"] = floors::FloorAt(floorCuts_, z);
+    }
+
+    void MapBridge::StepFloor(const std::string& step) {
+        if (!open_ || !interiorView_) return;
+        interior::StepFloor(step == "up" ? 1 : step == "down" ? -1 : 0);
     }
 
     nlohmann::json MapBridge::InteriorMarkers() {
@@ -1195,12 +1313,58 @@ namespace fo76mm {
             WorldToPx(position.x, position.y, x, y);
             markers.push_back({{"id", std::to_string(ref->GetFormID())}, {"name", PipboyGameString(ref->GetDisplayFullName())},
                 {"sym", "fo4_Door"}, {"px", x}, {"py", y}, {"kind", "location"}, {"st", 2}, {"ft", false}});
+            TagFloor(markers.back(), position.z);
         }
         return markers;
     }
 
+    nlohmann::json MapBridge::OutdoorDoors(double radius, const nlohmann::json& markers) {
+        auto* pipboy = RE::PipboyDataManager::GetSingleton();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* playerCell = player ? player->GetParentCell() : nullptr;
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        if (!pipboy || !playerCell || !playerCell->worldSpace || !root) return nlohmann::json::array();
+        // The game rebuilds this list each time the player enters a cell.
+        const auto& handles = pipboy->mapData.doorRefHandles;
+        outdoor_door::Inputs inputs{{}, player->GetPositionX(), player->GetPositionY(), radius};
+        for (const auto& handle : handles) inputs.loaded.push_back(HandleValue(handle));
+        if (outdoor_door::NeedsRescan(doorInputs_, inputs)) {
+            doors_.clear();
+            for (const auto& handle : handles) {
+                const auto ref = handle.get();
+                auto* cell = ref ? ref->GetParentCell() : nullptr;
+                if (!cell || !cell->IsAttached() || cell->worldSpace != playerCell->worldSpace || ref->IsDisabled() || ref->IsDeleted() ||
+                    !ref->extraList || !outdoor_door::InRange(inputs, ref->GetPositionX(), ref->GetPositionY())) continue;
+                const auto* teleport = ref->extraList->GetByType<RE::ExtraTeleport>();
+                const auto linked = teleport && teleport->teleportData ? teleport->teleportData->linkedDoor.get() : nullptr;
+                const auto* linkedCell = linked ? linked->GetParentCell() : nullptr;
+                if (!outdoor_door::LeadsElsewhere(linked ? linked->GetFormID() : 0, cell->GetFormID(), linkedCell ? linkedCell->GetFormID() : 0)) continue;
+                double x = ref->GetPositionX(), y = ref->GetPositionY(), px = 0, py = 0;
+                if (!ProjectToParentMap(cell->worldSpace, root, x, y)) continue;
+                WorldToPx(x, y, px, py);
+                if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) continue;
+                doors_.push_back({{HandleValue(handle), x, y}, {{"id", "door" + std::to_string(ref->GetFormID())},
+                    {"name", PipboyGameString(ref->GetDisplayFullName())}, {"sym", "fo4_Door"}, {"px", px}, {"py", py},
+                    {"kind", "location"}, {"st", 2}, {"ft", false}}});
+            }
+            doorInputs_ = std::move(inputs);
+        }
+        std::vector<outdoor_door::QuestTarget> targets;
+        for (const auto& marker : markers) {
+            const auto handle = marker.value("sourceHandle", 0U);
+            if (handle == 0) continue;
+            double x = 0, y = 0;
+            PxToWorld(marker["px"], marker["py"], x, y);
+            targets.push_back({handle, x, y, marker.value("sym", "") == "fo4_QuestDoor"});
+        }
+        auto shown = nlohmann::json::array();
+        for (const auto& [door, marker] : doors_)
+            if (!outdoor_door::ReplacedByQuest(door, targets)) shown.push_back(marker);
+        return shown;
+    }
+
     void MapBridge::ToggleInteriorMap() {
-        if (!open_ || !interior::Available() || nukeTargetState_ == 1 || respawnActive_) return;
+        if (!open_ || !interior::Available() || nukeTargetState_ == 1 || respawnActive_ || pick_.Active()) return;
         if (interiorView_) {
             if (!MapRegistry::Get().Current()) return;
             interiorView_ = false;
@@ -1231,6 +1395,7 @@ namespace fo76mm {
         Emit("setInteriorView", "false");
         PushMapPrefetch(*w);
         PushWorld(*w);
+        PushLiveMarkers();
         PushAccent();
         PushConfig();
         PushMapPreferences();
@@ -1260,6 +1425,7 @@ namespace fo76mm {
     }
 
     void MapBridge::RefreshSettings() {
+        ReloadMarkerColors();
         PushAccent();
         PushConfig();
         PushMapPreferences();
@@ -1277,7 +1443,9 @@ namespace fo76mm {
             return;
         }
         travel_payment::Clear();
+        ReloadMarkerColors();
         const MapPack* w = MapRegistry::Get().Current();
+        interior::FollowFloor();
         interiorView_ = interior::Available();
         Emit("setInteriorAvailable", interiorView_ ? "true" : "false");
         if (!w && !interiorView_) return;
@@ -1287,6 +1455,7 @@ namespace fo76mm {
             PushMapPrefetch(*w);
             if (!ResolveTransform(w)) return;
             PushWorld(*w);
+            PushLiveMarkers();
         }
         fastTravelAllowedAtOpen_ = FastTravelAllowedNow();
         PushAccent();
@@ -1304,6 +1473,7 @@ namespace fo76mm {
             return;
         }
         open_ = true;
+        if (w) live::Expect(w->id);
         Emit("onShow", "");   // reset center-on-player
         Emit("setInputDevice", fusionui::ActiveDevice() == fusionui::Device::Gamepad ? "gamepad" : "keyboard");
         lastActivities_.clear();
@@ -1323,7 +1493,6 @@ namespace fo76mm {
     }
 
     void MapBridge::Close() {
-        live::Leave();
         ++travelSession_;
         travelConfirmation_.Clear();
         photos::Clear();
@@ -1335,12 +1504,17 @@ namespace fo76mm {
             Emit("B21RespawnClose", nlohmann::json{{"sequence", respawnSequence_}}.dump());
             ReplyRespawn("respawnCancel", "cancel");
         }
+        EndDestinationPick({}, false);
         if (open_) {
             Emit("onHide", "");
             fusionui::Close(ui::MapClient::Get());
         }
+        // The window closes a frame or more later and draws nothing once open_ is off, so it must be off before the
+        // live view goes: the drawn map would flash.
         open_ = false;
+        live::Leave();
         interiorView_ = false;
+        interior::FollowFloor();
         HudBridge().world_ = nullptr;
         Emit("setInteriorView", "false");
         if (!MapModel::Get().Snapshot().preferences->minimap) interior::Request(0);
@@ -1351,6 +1525,7 @@ namespace fo76mm {
         auto* cell = player ? player->GetParentCell() : nullptr;
         if (!std::isfinite(radius) || radius <= 0.0F || nukeTargetState_ == 1 ||
             !cell || !cell->worldSpace || !MapRegistry::Get().Current()) return false;
+        EndDestinationPick({}, false);
         nukeTargetWorld_ = cell->worldSpace->GetFormID();
         nukeTargetRadius_ = radius;
         nukeTargetState_ = 1;
@@ -1452,6 +1627,7 @@ namespace fo76mm {
         auto* root = worldspace ? MapRegistry::Get().MapRoot(worldspace) : nullptr;
         if (!sequence || !reply || !choices.is_array() || choices.empty() || !pack || !root ||
             MapRegistry::Get().ForWorldspace(worldspace) != pack || nukeTargetState_ == 1) return false;
+        EndDestinationPick({}, false);
         if (respawnActive_) EndRespawnSelection(respawnSequence_);
         const bool wasOpen = open_;
         if (!open_) Open();
@@ -1516,6 +1692,93 @@ namespace fo76mm {
         else if (op == "cancel") ReplyRespawn("respawnCancel", "cancel");
     }
 
+    void MapBridge::BeginDestinationPick(std::uint32_t sequence, const std::string& title, const std::string& label,
+                                         routes::ReplyFn reply) {
+        const auto refuse = [&](const char* reason) {
+            spdlog::info("route pick {} cancelled: {}", sequence, reason);
+            reply(routes::CancelledReply(sequence).c_str());
+        };
+        if (respawnActive_ || nukeTargetState_ == 1 || pipboy_) {
+            refuse("the Pip-Boy or another map choice holds the map");
+            return;
+        }
+        // The pick being replaced may have opened the map; closing it is now this one's job.
+        bool opened = pick_.Active() && pickOpenedMap_;
+        EndDestinationPick({}, false);
+        const auto* current = MapRegistry::Get().Current();
+        if (!open_) {
+            Open();
+            opened = open_;
+        } else if (current && world_ != current) ShowWorld(current);
+        if (!open_ || !world_) {
+            if (opened && open_) Close();
+            refuse("no map for the player's location");
+            return;
+        }
+        if (interiorView_) {
+            interiorView_ = false;
+            Emit("setInteriorView", "false");
+        }
+        pick_.Begin(sequence, reply);
+        pickOpenedMap_ = opened;
+        Emit("setDestinationPick", nlohmann::json{{"active", true}, {"sequence", sequence},
+            {"title", title.empty() ? i18n::Text("Plan route") : title}, {"label", label}}.dump(
+                -1, ' ', false, nlohmann::json::error_handler_t::replace));
+        spdlog::info("route pick {} open on {}", sequence, world_->id);
+    }
+
+    void MapBridge::WithdrawDestinationPick(std::uint32_t sequence) {
+        if (!pick_.Withdraw(sequence)) return;
+        Emit("setDestinationPick", nlohmann::json{{"active", false}, {"sequence", sequence}}.dump());
+        if (std::exchange(pickOpenedMap_, false) && open_) Close();
+        spdlog::info("route pick {} withdrawn", sequence);
+    }
+
+    void MapBridge::EndDestinationPick(const std::string& picked, bool closeMap) {
+        const auto open = pick_.Finish();
+        if (!open) return;
+        Emit("setDestinationPick", nlohmann::json{{"active", false}, {"sequence", open->sequence}}.dump());
+        const bool opened = std::exchange(pickOpenedMap_, false);
+        const auto reply = picked.empty() ? routes::CancelledReply(open->sequence) : picked;
+        open->reply(reply.c_str());
+        spdlog::info("route pick {}: {}", open->sequence, reply);
+        if (closeMap && opened && open_) Close();
+    }
+
+    void MapBridge::DestinationPick(const std::string& request) {
+        if (!pick_.Active()) return;
+        const auto payload = nlohmann::json::parse(request, nullptr, false);
+        if (!payload.is_object()) return;
+        const auto op = payload.value("op", std::string{});
+        if (op == "cancel") {
+            EndDestinationPick({}, true);
+            return;
+        }
+        if (op != "confirm" || !open_ || !world_ || payload.value("world", std::string{}) != world_->id ||
+            !payload["px"].is_number() || !payload["py"].is_number()) return;
+        const double px = payload["px"], py = payload["py"];
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        if (!root || !map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) return;
+        routes::Destination destination{root->GetFormID()};
+        PxToWorld(px, py, destination.x, destination.y);
+        if (!std::isfinite(destination.x) || !std::isfinite(destination.y)) return;
+        const auto marker = payload.value("marker", std::string{});
+        std::uint32_t objid = 0;
+        RE::TESWorldSpace* markerWorld = nullptr;
+        if (!marker.empty() && std::from_chars(marker.data(), marker.data() + marker.size(), objid, 16).ec == std::errc{}) {
+            if (auto* ref = FindMapMarker(*world_, objid, markerWorld)) {
+                double x = ref->GetPositionX(), y = ref->GetPositionY();
+                if (ProjectToParentMap(markerWorld, root, x, y)) {
+                    destination.x = x;
+                    destination.y = y;
+                    destination.z = ref->GetPositionZ();
+                    destination.name = text::GameToUtf8(ref->GetMapMarkerData()->GetFullName());
+                }
+            }
+        }
+        EndDestinationPick(routes::PickedReply(pick_.Sequence(), destination), true);
+    }
+
     void MapBridge::OnCloseRequested() {
         spdlog::info("map closed by the UI");
         Close();
@@ -1541,12 +1804,9 @@ namespace fo76mm {
             auto* pc = RE::PlayerCharacter::GetSingleton();
             if (!pc || !MapRegistry::Get().Current()) { reject(i18n::Text("No eligible map for your current location.")); return; }
             if (!debugBypass) {
-                const auto blockReason = pc->IsInCombat() ? FastTravelBlockReason::kCombat :
-                    (MapBridge::Get().fastTravelAllowedAtOpen_ ?
-                        FastTravelBlockReason::kNone : FastTravelBlockReason::kDisabled);
-                if (blockReason != FastTravelBlockReason::kNone) {
-                    spdlog::info("Travel: fast travel {}; refused", FastTravelBlockReasonName(blockReason));
-                    reject(blockReason == FastTravelBlockReason::kCombat ? i18n::Text("You cannot fast travel during combat.") : i18n::Text("Fast travel is unavailable here."));
+                if (!bridge.fastTravelAllowedAtOpen_) {
+                    spdlog::info("Travel: fast travel disabled in this cell; refused");
+                    reject(i18n::Text("Fast travel is unavailable here."));
                     return;
                 }
                 if (const auto refusal = previewOnly ? std::string{} : EngineFastTravelRefusal(pc); !refusal.empty()) {
@@ -1556,26 +1816,10 @@ namespace fo76mm {
                 }
             }
 
-            RE::TESObjectREFR* target = nullptr;
             RE::TESWorldSpace* targetWorld = nullptr;
             auto* mapRoot = MapRegistry::Get().WorldForPack(requestedWorld);
             if (!mapRoot) { reject(i18n::Text("This region is unavailable.")); return; }
-            const auto markerWorlds = nativeFO4 ? MapWorldspaces(mapRoot) :
-                std::vector<RE::TESWorldSpace*>{mapRoot};
-            for (auto* world : markerWorlds) {
-                auto* cell = world->persistentCell;
-                if (!cell) continue;
-                for (const auto& ptr : cell->references) {
-                    RE::TESObjectREFR* ref = ptr.get();
-                    if (!ref || !ref->GetMapMarkerData()) continue;
-                    if ((ref->GetFormID() & 0xFFFFFF) == objid) {
-                        target = ref;
-                        targetWorld = world;
-                        break;
-                    }
-                }
-                if (target) break;
-            }
+            auto* target = FindMapMarker(*requestedWorld, objid, targetWorld);
             if (!target) { reject(i18n::Text("This destination is unavailable.")); return; }
             auto* md = target->GetMapMarkerData();
             if (target->IsDisabled()) {
@@ -1697,6 +1941,7 @@ namespace fo76mm {
         travelConfirmation_.Clear();
         PushMapPrefetch(*world);
         PushWorld(*world);
+        PushLiveMarkers();
         PushPins();
         if (!world->nativeDiscovery) PushDiscovery();
         PushWaypoint();
@@ -1739,11 +1984,12 @@ namespace fo76mm {
             calendar->gameYear && calendar->gameMonth && calendar->gameDay && calendar->gameHour) {
             const float year = calendar->gameYear->value, month = calendar->gameMonth->value;
             const float day = calendar->gameDay->value, hour = calendar->gameHour->value;
-            if (std::isfinite(year) && year >= 0 && year <= 9999 && std::isfinite(month) && month >= 0 && month < 12 &&
+            if (std::isfinite(year) && year >= 0 && year <= 9999 && std::isfinite(month) && month >= 1 && month < 13 &&
                 std::isfinite(day) && day >= 1 && day < 32 && std::isfinite(hour) && hour >= 0 && hour < 24) {
-                status["calendar"] = {{"year", static_cast<int>(year)}, {"month", static_cast<int>(month)},
+                // The game counts months from 1 and prints a "2" before the year: 287 is 2287.
+                status["calendar"] = {{"year", static_cast<int>(year) + 2000}, {"month", static_cast<int>(month) - 1},
                     {"day", static_cast<int>(day)}, {"hour", static_cast<int>(hour)},
-                    {"minute", static_cast<int>(hour * 60) % 60}};
+                    {"minute", static_cast<int>(hour * 60) % 60}, {"clock", hour * 60}};
             }
         }
         auto* data = RE::TESDataHandler::GetSingleton();
@@ -1759,6 +2005,7 @@ namespace fo76mm {
                     status["maxWeight"] = std::max(0.0F, capacity);
                 }
             }
+            if (MapModel::Get().Snapshot().preferences->characterInfo) AddCharacterInfo(status, *player);
         }
         if (currency && player) {
             std::uint32_t count = 0;
@@ -1788,21 +2035,30 @@ namespace fo76mm {
             return world;
         }
 
+        // Marker ids parse as hex: without the "~", an id like "camp" would alias object_id 0xCA.
+        nlohmann::json DynamicMarkerEntry(const dynmarkers::Marker& dyn, double px, double py) {
+            // st 2 (discovered): a plugin marks what the player already knows (their vehicles, their camp), so it takes
+            // the discovered colours; st 1 drew it muted grey. ft false keeps it off fast travel.
+            return {{"name", dyn.label}, {"sym", map_marker::DynamicSymbol(dyn.id, dyn.icon)}, {"px", px}, {"py", py},
+                    {"id", "~" + dyn.id}, {"st", 2}, {"ft", false}};
+        }
+
         // A drawn world's whole-world render takes minutes the first time, so it starts when the player
         // arrives instead of at map open. The requests equal MapClient's, so the map picks up these jobs.
-        void PrewarmDrawnWorld(const MapPack& w) {
-            if (!w.imageRel.starts_with(MapPackLoader::kDrawnPrefix)) return;
-            topo::Bounds bounds;
-            maptf::AffinePixelToWorld(w.affine, 0, 0, bounds.left, bounds.top);
-            maptf::AffinePixelToWorld(w.affine, w.mapW, w.mapH, bounds.right, bounds.bottom);
+        // The terrain heights take seconds and the live map's camera height needs them, so every world reads them.
+        void PrewarmWorld(const MapPack& w, const topo::Bounds& bounds) {
+            const bool drawn = w.imageRel.starts_with(MapPackLoader::kDrawnPrefix);
+            if (!drawn && !Config().liveMap) return;
             auto* world = MapRegistry::Get().WorldForPack(&w);
-            if (const auto scene = RenderSource(world)) realistic::RequestWorld({w.worldspace, scene->first, scene->second, bounds});
+            if (const auto scene = drawn ? RenderSource(world) : std::nullopt)
+                realistic::RequestWorld({w.worldspace, scene->first, scene->second, bounds});
             if (const auto land = RenderSource(LandWorld(world))) topo::RequestTerrain({w.worldspace, land->first, land->second, bounds});
         }
     }
 
     void MapBridge::OnLoadingDone() {
         MapHotkey::Register();
+        MapRegistry::Get().ForgetMarkers();
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
         auto* ws = (cell && cell->IsExterior()) ? cell->worldSpace : nullptr;
@@ -1817,7 +2073,13 @@ namespace fo76mm {
         world_ = w;
         if (w) {
             PushMapPrefetch(*w);
-            PrewarmDrawnWorld(*w);
+            // The same bounds PushWorld gives the map: a pack calibrated from its WRLD has no affine of its own.
+            if (ResolveTransform(w)) {
+                topo::Bounds bounds;
+                PxToWorld(0, 0, bounds.left, bounds.top);
+                PxToWorld(w->mapW, w->mapH, bounds.right, bounds.bottom);
+                PrewarmWorld(*w, bounds);
+            }
         }
     }
 
@@ -1844,8 +2106,17 @@ namespace fo76mm {
                 ProjectToParentMap(playerWorld, mapRoot, playerWorldX, playerWorldY);
         }
 
+        const enemy_level::Reader levels;
+        // The HUD's own bridge shows no travel times.
+        std::optional<travel_time::Estimator> travelTime;
+        if (!hud_) travelTime.emplace();
+
         int total = 0, included = 0;
         std::set<std::uint32_t> workshopMarkers;
+        std::unordered_map<std::uint32_t, RE::BGSLocation*> markerLocations;
+        std::unordered_map<std::string_view, RE::BGSLocation*> topLocations;  // children of the world's root, by name
+        std::unordered_map<std::uint32_t, std::size_t> markerIndex;
+        std::vector<std::tuple<std::size_t, std::uint32_t, std::string_view>> townIconMarkers;
         if (auto* data = RE::TESDataHandler::GetSingleton()) {
             std::vector<RE::BGSKeyword*> workshopKeywords;
             for (auto* keyword : data->GetFormArray<RE::BGSKeyword>()) {
@@ -1853,9 +2124,13 @@ namespace fo76mm {
                     workshopKeywords.push_back(keyword);
             }
             for (auto* location : data->GetFormArray<RE::BGSLocation>()) {
-                if (!location || !std::any_of(workshopKeywords.begin(), workshopKeywords.end(),
-                    [&](auto* keyword) { return location->HasKeyword(keyword); })) continue;
-                if (const auto marker = location->worldLocMarker.get()) workshopMarkers.insert(marker->GetFormID());
+                if (!location) continue;
+                const auto marker = location->worldLocMarker.get();
+                if (marker) markerLocations.emplace(marker->GetFormID(), location);
+                if (location->parentLoc && !location->parentLoc->parentLoc)
+                    topLocations.emplace(RE::TESFullName::GetFullName(*location), location);
+                if (marker && std::any_of(workshopKeywords.begin(), workshopKeywords.end(),
+                    [&](auto* keyword) { return location->HasKeyword(keyword); })) workshopMarkers.insert(marker->GetFormID());
             }
         }
         const auto mapWorlds = w.nativeDiscovery ? MapWorldspaces(mapRoot) :
@@ -1919,12 +2194,39 @@ namespace fo76mm {
                 } else if (pipboyVisible) {
                     entry["st"] = map_marker::ResolveLocationState(false, true, false);
                 }
-                if (havePlayerPosition) {
-                    entry["travel_min"] = travel_time::EstimateMinutes(
-                        playerWorldX, playerWorldY, worldX, worldY);
-                }
+                if (const auto level = levels.At(*markerWorld, enemy_level::CellOf(ref->GetPositionX()), enemy_level::CellOf(ref->GetPositionY())))
+                    entry["enemy_level"] = *level;
+                if (havePlayerPosition) entry["distance"] = std::hypot(playerWorldX - worldX, playerWorldY - worldY);
+                if (travelTime)
+                    if (const auto minutes = travelTime->Minutes(*ref, markerWorld)) entry["travel_min"] = *minutes;
+                markerIndex.emplace(ref->GetFormID(), arr.size());
+                if (view::ClassifyLocation(view::Marker{.sym = sym}) == "towns") townIconMarkers.emplace_back(arr.size(), ref->GetFormID(), nm);
                 arr.push_back(std::move(entry));
             }
+        }
+
+        // A town icon marks a place in a town, not always the town itself (Salem's Museum of Witchcraft), so the
+        // name comes from the top location above it and goes on that location's own marker.
+        std::set<RE::BGSLocation*> towns;
+        for (const auto& [index, formID, name] : townIconMarkers) {
+            RE::BGSLocation* location = nullptr;
+            if (const auto it = markerLocations.find(formID); it != markerLocations.end()) location = it->second;
+            else if (const auto top = topLocations.find(name); top != topLocations.end()) location = top->second;
+            if (!location) {
+                // Converted worldspaces have no location tree: there the town icon is the town.
+                if (proximity) arr[index]["town"] = arr[index]["name"];
+                continue;
+            }
+            while (location->parentLoc && location->parentLoc->parentLoc) location = location->parentLoc;
+            if (towns.contains(location)) continue;
+            std::size_t target = index;
+            if (const auto own = location->worldLocMarker.get())
+                if (const auto it = markerIndex.find(own->GetFormID()); it != markerIndex.end()) target = it->second;
+            // A location whose marker has another name is no town (Barney's Bunker's marker is the Rook Family House).
+            const auto townName = text::GameToUtf8(std::string(RE::TESFullName::GetFullName(*location)).c_str());
+            if (townName.empty() || arr[target]["name"] != townName) continue;
+            arr[target]["town"] = townName;
+            towns.insert(location);
         }
 
         int questTotal = 0, questIncluded = 0;
@@ -1979,6 +2281,7 @@ namespace fo76mm {
         // worldspace too: false when the marker's world doesn't reach this map's root; a child world folds onto the
         // parent map.
         int dynamicIncluded = 0, dynamicMerged = 0;
+        mergedDynamic_.clear();
         for (const auto& dyn : dynmarkers::All()) {
             auto* markerWorld = RE::TESForm::GetFormByID<RE::TESWorldSpace>(dyn.worldspaceFormID);
             if (!markerWorld) continue;
@@ -1993,19 +2296,10 @@ namespace fo76mm {
             if (map_marker::MergeDynamicLocation(arr, dyn.label, px, py,
                                                  ownedSymbol ? symbol : "")) {
                 ++dynamicMerged;
+                mergedDynamic_.insert(dyn.id);
                 continue;
             }
-            arr.push_back({
-                {"name", dyn.label},
-                {"sym", symbol},
-                {"px", px}, {"py", py},
-                // "~" keeps an opaque id out of the hex id-space: marker ids parse as hex for the discovery table
-                // and the baked icons, so a bare "camp" would alias object_id 0xCA.
-                {"id", "~" + dyn.id},
-                // Always visible: neither the engine flags nor the proximity sweep know runtime markers.
-                {"st", 1},
-                {"ft", false},
-            });
+            arr.push_back(DynamicMarkerEntry(dyn, px, py));
             ++dynamicIncluded;
         }
 
@@ -2113,74 +2407,47 @@ namespace fo76mm {
         return entries;
     }
 
+    // The Pip-Boy data has no supply lines; the menu builds them from the caravan links, so read those.
     nlohmann::json MapBridge::EnumerateSupplyLines() {
         nlohmann::json result{
             {"lines", nlohmann::json::array()},
             {"points", nlohmann::json::array()},
         };
-        if (world_ != MapRegistry::Get().Current()) return result;
-        auto* pipboy = RE::PipboyDataManager::GetSingleton();
-        auto* mapObject = pipboy ? pipboy->mapData.mapObject : nullptr;
-        auto* markers = PipboyMemberArray(mapObject, "WorldMapMarkers");
-        if (!markers) markers = PipboyMemberArray(mapObject, "worldMapMarkers");
-        if (!markers) return result;
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        auto* data = RE::TESDataHandler::GetSingleton();
+        auto* caravan = data ? data->LookupForm<RE::BGSKeyword>(0x061C0C, "Fallout4.esm") : nullptr;  // WorkshopCaravanKeyword
+        if (!root || !caravan) return result;
+        static REL::Relocation<bool (*)(RE::BGSKeyword&, RE::BSTArray<RE::BSTTuple<std::uint32_t, std::uint32_t>>&)> linkedLocations{
+            ids::LocationGetLinkedLocations};
+        RE::BSTArray<RE::BSTTuple<std::uint32_t, std::uint32_t>> links;
+        linkedLocations(*caravan, links);
 
-        const auto pointAt = [&](std::uint32_t index, double& px, double& py) {
-            if (index >= markers->elements.size()) return false;
-            auto* marker = PipboyObjectValue(markers->elements[index]);
-            if (!marker) return false;
-            auto x = PipboyMemberNumber(marker, "X");
-            auto y = PipboyMemberNumber(marker, "Y");
-            if (!x) x = PipboyMemberNumber(marker, "x");
-            if (!y) y = PipboyMemberNumber(marker, "y");
-            if (!x || !y || !std::isfinite(*x) || !std::isfinite(*y)) return false;
-            WorldToPx(*x, *y, px, py);
-            return true;
+        const auto pointAt = [&](std::uint32_t locationId) -> std::optional<std::pair<double, double>> {
+            auto* location = RE::TESForm::GetFormByID<RE::BGSLocation>(locationId);
+            const auto marker = location ? location->worldLocMarker.get() : nullptr;
+            if (!marker) return std::nullopt;
+            double x = marker->GetPositionX(), y = marker->GetPositionY();
+            if (!ProjectToParentMap(marker->GetWorldSpace(), root, x, y)) return std::nullopt;
+            double px = 0.0, py = 0.0;
+            WorldToPx(x, y, px, py);
+            return std::pair{px, py};
         };
 
-        std::set<std::uint64_t> lineKeys;
-        std::set<std::uint32_t> pointIndexes;
-        for (std::uint32_t source = 0; source < markers->elements.size(); ++source) {
-            auto* marker = PipboyObjectValue(markers->elements[source]);
-            if (!marker) continue;
-
-            auto owned = PipboyMemberInteger(marker, "WorkshopOwned");
-            if (!owned) owned = PipboyMemberInteger(marker, "workshopOwned");
-            if (owned.value_or(0) != 0) pointIndexes.insert(source);
-
-            auto* links = PipboyMemberArray(marker, "WorkshopLinkedLocs");
-            if (!links) links = PipboyMemberArray(marker, "workshopLinkedLocs");
-            if (!links) continue;
-
-            for (auto* value : links->elements) {
-                const auto linked = PipboyIntegerValue(value);
-                if (!linked || *linked < 0) continue;
-                const auto target = static_cast<std::uint32_t>(*linked);
-                if (target >= markers->elements.size() || target == source) continue;
-
-                const auto low = std::min(source, target);
-                const auto high = std::max(source, target);
-                const auto key = (static_cast<std::uint64_t>(low) << 32) |
-                    static_cast<std::uint64_t>(high);
-                if (!lineKeys.insert(key).second) continue;
-
-                double ax = 0.0, ay = 0.0, bx = 0.0, by = 0.0;
-                if (!pointAt(source, ax, ay) || !pointAt(target, bx, by)) continue;
-                result["lines"].push_back({
-                    {"a", {{"px", ax}, {"py", ay}}},
-                    {"b", {{"px", bx}, {"py", by}}},
-                });
-                pointIndexes.insert(source);
-                pointIndexes.insert(target);
-            }
+        std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
+        std::set<std::pair<double, double>> points;
+        for (const auto& link : links) {
+            const auto key = std::minmax(link.first, link.second);
+            if (key.first == key.second || !seen.insert(key).second) continue;
+            const auto a = pointAt(key.first), b = pointAt(key.second);
+            if (!a || !b) continue;
+            result["lines"].push_back({
+                {"a", {{"px", a->first}, {"py", a->second}}},
+                {"b", {{"px", b->first}, {"py", b->second}}},
+            });
+            points.insert(*a);
+            points.insert(*b);
         }
-
-        for (const auto index : pointIndexes) {
-            double px = 0.0, py = 0.0;
-            if (pointAt(index, px, py)) {
-                result["points"].push_back({{"px", px}, {"py", py}});
-            }
-        }
+        for (const auto& [px, py] : points) result["points"].push_back({{"px", px}, {"py", py}});
 
         spdlog::info("enumerated {} supply line(s) across {} workshop marker(s)",
                      result["lines"].size(), result["points"].size());
@@ -2203,7 +2470,7 @@ namespace fo76mm {
             {"map_w", w.mapW}, {"map_h", w.mapH},
             {"world_bounds", {{"left", left}, {"top", top}, {"right", right}, {"bottom", bottom}}},
             {"marker_scale", markerStyle.scale},
-            {"marker_colorize", markerStyle.colorize},
+            {"marker_colorize", markerStyle.colorize}, {"marker_color_set", markerStyle.colorSet},
             {"marker_default_scale", w.markerScale},
             {"marker_settings_key", w.worldspace},
             {"saved_view", map_view::Load(UiSettingsPath(), w.id)},
@@ -2242,7 +2509,7 @@ namespace fo76mm {
         // Replace: a stray non-UTF-8 byte in a marker name must not throw.
         const std::string s = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         Emit("setWorld", s.c_str());
-        if (!hud_) { PushTrail(); PushFog(); }
+        if (!hud_) { PushTrail(); PushFog(); PushEnemyLevels(); }
     }
 
     nlohmann::json MapBridge::EnumerateActivities(nlohmann::json& markers) {
@@ -2315,33 +2582,56 @@ namespace fo76mm {
                 if (id) questDetails[id] = object;
             }
         }
+        std::vector<std::pair<RE::ObjectRefHandle, RE::PipboyObject*>> targets;
+        QuestTargetIndex questTargets;
+        if (pipboy && playerMap) for (const auto& pair : interiorCell_ ? pipboy->mapData.localQuestMarkers : pipboy->mapData.worldQuestMarkers) {
+            auto* object = pair.second;
+            if (!object) continue;
+            const auto target = targets.size();
+            targets.emplace_back(pair.first, object);
+            for (const char* key : {"formID", "questID"})
+                questTargets.Add(static_cast<std::uint32_t>(PipboyMemberInteger(object, key).value_or(0)), target);
+            for (const char* key : {"questId", "questID", "QuestID", "QuestId"}) {
+                if (auto* ids = PipboyMemberArray(object, key))
+                    for (auto* value : ids->elements)
+                        questTargets.Add(static_cast<std::uint32_t>(PipboyIntegerValue(value).value_or(0)), target);
+            }
+        }
+        // Full screen indoors, the HUD bridge is the map.
+        const auto inactive = playerMap && (!hud_ || open_) ? InactiveQuestTargets(interiorCell_ != 0) : decltype(InactiveQuestTargets(false)){};
+        const auto recency = QuestRecency();
         for (auto* quest : data->GetFormArray<RE::TESQuest>()) {
             if (!quest || !(quest->data.flags & 1) || (quest->data.flags & 0x42)) continue;
             const bool event = events.contains(quest);
             if (event && Lower(world_->worldspace.c_str()) != "appalachia") continue;
-            auto objectives = nlohmann::json::array();
+            const auto id = quest->GetFormID();
             bool displayed = false;
+            for (auto* objective : quest->objectives) displayed = displayed || (objective && objective->state == 1);
+            if (!questDetails.contains(id) && (event || !displayed)) continue;
+            auto objectives = nlohmann::json::array();
             for (auto* objective : quest->objectives) {
                 if (!objective || objective->state == 0 || objective->state == 2 || objective->state == 4) continue;
-                displayed = displayed || objective->state == 1;
                 RE::BSString parsed;
                 parsed.Set(objective->displayText.c_str(), 0xFFFF);
                 RE::BGSQuestInstanceText::ParseString(&parsed, quest, quest->currentInstanceID);
                 const auto label = PipboyGameString(parsed.c_str());
                 if (!label.empty()) objectives.push_back({{"text", label}, {"state", objective->state == 3 ? "done" : objective->state == 5 ? "failed" : "active"}});
             }
-            const auto id = quest->GetFormID();
-            if (!questDetails.contains(id) && (event || !displayed)) continue;
             auto* detail = questDetails.contains(id) ? questDetails.at(id) : nullptr;
             auto name = PipboyMemberString(detail, "text");
             if (name.empty()) name = PipboyGameString(quest->GetFullName());
             if (name.empty()) continue;
-            const bool mainQuest = category ? category(id, quest->data.questType) == 0 : quest->data.questType == 1;
+            const auto questCategory = view::quests::Category(quest->data.questType,
+                category ? std::optional(category(id, quest->data.questType)) : std::nullopt);
+            const bool mainQuest = questCategory == "main";
             activityQuests_.insert(id);
             nlohmann::json entry{{"id", id}, {"name", name}, {"kind", event ? "event" : "quest"},
                 {"sym", event ? "fo76_PublicEvent" : mainQuest ? "b21_MainQuest" : "fo4_Quest"},
                 {"tracked", quest->GetActive()}, {"objectives", objectives},
-                {"description", PipboyMemberString(detail, "desc")}, {"stage", quest->currentStage}};
+                {"description", PipboyMemberString(detail, "desc")}, {"stage", quest->currentStage},
+                {"category", questCategory}};
+            if (const auto found = recency.find(id); found != recency.end()) entry["recent"] = found->second;
+            if (!quest->swfFile.empty()) entry["art"] = PipboyGameString(quest->swfFile.c_str());
             if (event) {
                 const auto metadata = eventMapData_.find(id);
                 if (metadata != eventMapData_.end()) {
@@ -2350,43 +2640,44 @@ namespace fo76mm {
                 }
             }
             bool positioned = false;
-            if (pipboy && playerMap) for (const auto& pair : interiorCell_ ? pipboy->mapData.localQuestMarkers : pipboy->mapData.worldQuestMarkers) {
-                auto* object = pair.second;
-                if (!object) continue;
-                bool linked = static_cast<std::uint32_t>(PipboyMemberInteger(object, "formID").value_or(0)) == id ||
-                    static_cast<std::uint32_t>(PipboyMemberInteger(object, "questID").value_or(0)) == id;
-                for (const char* key : {"questId", "questID", "QuestID", "QuestId"}) {
-                    auto* ids = PipboyMemberArray(object, key);
-                    if (ids) for (auto* value : ids->elements)
-                        linked = linked || static_cast<std::uint32_t>(PipboyIntegerValue(value).value_or(0)) == id;
-                }
-                if (!linked) continue;
+            const auto place = [&](RE::ObjectRefHandle handle, RE::PipboyObject* object) {
                 auto x = PipboyMemberNumber(object, "X"), y = PipboyMemberNumber(object, "Y");
-                const auto targetRef = pair.first.get();
+                const auto targetRef = handle.get();
                 if (interiorCell_) {
                     const auto* cell = targetRef ? targetRef->GetParentCell() : nullptr;
-                    if (!cell || cell->GetFormID() != interiorCell_) continue;
+                    if (!cell || cell->GetFormID() != interiorCell_) return;
                     x = targetRef->GetPositionX(); y = targetRef->GetPositionY();
+                } else if (!object) {
+                    if (!targetRef) return;
+                    double worldX = targetRef->GetPositionX(), worldY = targetRef->GetPositionY();
+                    if (!ProjectToParentMap(targetRef->GetWorldSpace(), root, worldX, worldY)) return;
+                    x = worldX; y = worldY;
                 }
-                if (!x || !y || !std::isfinite(*x) || !std::isfinite(*y)) continue;
+                if (!x || !y || !std::isfinite(*x) || !std::isfinite(*y)) return;
                 double px = 0, py = 0;
                 WorldToPx(*x, *y, px, py);
-                if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) continue;
+                if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) return;
                 const auto symbol = event ? std::string("fo76_PublicEvent") : QuestMarkerSymbol(object, "fo4_Quest", targetRef.get());
                 if (!positioned) { entry["px"] = px; entry["py"] = py; entry["sym"] = mainQuest && !event ? "b21_MainQuest" : symbol; positioned = true; }
-                markers.push_back({{"id", "a" + std::to_string(id) + "_" + std::to_string(HandleValue(pair.first))},
-                    {"sourceHandle", HandleValue(pair.first)}, {"activity", id}, {"kind", event ? "event" : "quest"}, {"name", name},
+                markers.push_back({{"id", "a" + std::to_string(id) + "_" + std::to_string(HandleValue(handle))},
+                    {"sourceHandle", HandleValue(handle)}, {"activity", id}, {"kind", event ? "event" : "quest"}, {"name", name},
                     {"sym", symbol},
                     {"px", px}, {"py", py}, {"st", 1}, {"ft", false}, {"tracked", quest->GetActive()},
                     {"mainQuest", mainQuest}});
+                if (targetRef) TagFloor(markers.back(), targetRef->GetPositionZ());
                 if (symbol == "fo4_QuestDoor" && targetRef && targetRef->extraList) {
                     auto* teleport = targetRef->extraList->GetByType<RE::ExtraTeleport>();
                     const auto door = teleport && teleport->teleportData ? teleport->teleportData->linkedDoor.get() : nullptr;
                     auto* destination = door ? door->GetParentCell() : nullptr;
                     if (destination) markers.back()["destination"] = PipboyGameString(destination->GetFullName());
                 }
-                if (event) break;
+            };
+            for (const auto target : questTargets.For(id)) {
+                if (event && positioned) break;
+                place(targets[target].first, targets[target].second);
             }
+            if (const auto found = inactive.find(id); !event && found != inactive.end())
+                for (const auto handle : found->second) place(handle, nullptr);
             if (event && !positioned) {
                 RE::ObjectRefHandle anchor;
                 if (quest->nonDormantLocation) anchor = quest->nonDormantLocation->worldLocMarker;
@@ -2423,30 +2714,56 @@ namespace fo76mm {
             }
             entries.push_back(std::move(entry));
         }
-        if (pipboy && playerMap) for (const auto& pair : interiorCell_ ? pipboy->mapData.localQuestMarkers : pipboy->mapData.worldQuestMarkers) {
-            const auto handle = HandleValue(pair.first);
-            auto* object = pair.second;
-            if (!object || PipboyMemberInteger(object, "Visible").value_or(1) == 0) continue;
+        std::unordered_set<std::uint32_t> placed;
+        for (const auto& marker : markers)
+            if (marker.value("tracked", true)) placed.insert(marker.value("sourceHandle", 0U));
+        for (const auto& [reference, object] : targets) {
+            const auto handle = HandleValue(reference);
+            if (PipboyMemberInteger(object, "Visible").value_or(1) == 0) continue;
             auto x = PipboyMemberNumber(object, "X"), y = PipboyMemberNumber(object, "Y");
-            const auto ref = pair.first.get();
+            const auto ref = reference.get();
             if (interiorCell_) {
                 const auto* cell = ref ? ref->GetParentCell() : nullptr;
                 if (!cell || cell->GetFormID() != interiorCell_) continue;
                 x = ref->GetPositionX(); y = ref->GetPositionY();
             }
             if (!x || !y) continue;
-            const bool linked = std::any_of(markers.begin(), markers.end(), [&](const auto& marker) {
-                return marker.value("sourceHandle", 0U) == handle;
-            });
-            if (linked) continue;
+            if (placed.contains(handle)) continue;
             double px = 0, py = 0; WorldToPx(*x, *y, px, py);
             if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) continue;
             markers.push_back({{"id", "q" + std::to_string(handle)}, {"kind", "quest"},
                 {"sourceHandle", handle},
                 {"name", QuestMarkerName(object, ref.get())}, {"sym", QuestMarkerSymbol(object, "fo4_Quest", ref.get())},
                 {"px", px}, {"py", py}, {"st", 1}, {"ft", false}});
+            if (ref) TagFloor(markers.back(), ref->GetPositionZ());
         }
+        AppendPowerArmor(markers);
         return entries;
+    }
+
+    void MapBridge::AppendPowerArmor(nlohmann::json& markers) {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player || !HandleValue(player->lastUsedPowerArmor) || RE::PowerArmor::PlayerInPowerArmor()) return;
+        double x = 0, y = 0, px = 0, py = 0;
+        if (interiorCell_) {
+            const auto frame = player->lastUsedPowerArmor.get();
+            const auto ref = frame && !frame->IsDisabled() && !frame->IsDeleted() ? PowerArmorMarkerRef(frame, true) : nullptr;
+            auto* cell = ref ? ref->GetParentCell() : nullptr;
+            if (!cell || cell->GetFormID() != interiorCell_) return;
+            x = ref->GetPositionX();
+            y = ref->GetPositionY();
+        } else {
+            RememberPowerArmor();
+            x = parkedArmor.x;
+            y = parkedArmor.y;
+            if (parkedArmor.handle != HandleValue(player->lastUsedPowerArmor) ||
+                !ProjectToParentMap(RE::TESForm::GetFormByID<RE::TESWorldSpace>(parkedArmor.world),
+                    MapRegistry::Get().WorldForPack(world_), x, y)) return;
+        }
+        WorldToPx(x, y, px, py);
+        if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) return;
+        markers.push_back({{"id", view::PowerArmorId}, {"kind", "location"}, {"name", i18n::Text("Power Armor")},
+            {"sym", "fo4_PowerArmor"}, {"px", px}, {"py", py}, {"st", 2}, {"ft", false}});
     }
 
     nlohmann::json MapBridge::EnumerateNearbyActors() {
@@ -2458,17 +2775,37 @@ namespace fo76mm {
         if (!world_ || !cell || !cell->IsAttached() ||
             (!local && (world_ != MapRegistry::Get().Current() || !root || !cell->IsExterior() || !cell->worldSpace))) return markers;
 
-        auto* data = RE::TESDataHandler::GetSingleton();
-        auto* b21Rank = data ? data->LookupForm<RE::ActorValueInfo>(0x000809, "B21_LegendaryStars.esm") : nullptr;
-        if (!b21Rank && data) b21Rank = data->LookupForm<RE::ActorValueInfo>(0x000809, "B21_LegendaryStars.esl");
-        auto* convertedRank = data ? data->LookupForm<RE::ActorValueInfo>(0x54EBCA, "SeventySix.esm") : nullptr;
-        auto* companionFaction = data ? data->LookupForm<RE::TESFaction>(0x023C01, "Fallout4.esm") : nullptr;
-        // Actor::vendorFaction is filled only when barter is asked for, so test membership of every Vendor-flagged
-        // faction (FACT 0x4000, as TESFaction::GetVendorFaction reads it).
-        std::vector<RE::TESFaction*> vendorFactions;
-        if (data)
+        struct Forms {
+            RE::ActorValueInfo* b21Rank{};
+            RE::ActorValueInfo* convertedRank{};
+            RE::TESFaction* companionFaction{};
+            std::vector<RE::TESFaction*> vendorFactions;
+            std::vector<RE::BGSKeyword*> petKeywords;  // ActorTypeDogmeat, ActorTypeAnimal, ActorTypeCreature
+        };
+        static const Forms forms = [] {
+            Forms found;
+            auto* data = RE::TESDataHandler::GetSingleton();
+            if (!data) return found;
+            found.b21Rank = data->LookupForm<RE::ActorValueInfo>(0x000809, "B21_LegendaryStars.esm");
+            if (!found.b21Rank) found.b21Rank = data->LookupForm<RE::ActorValueInfo>(0x000809, "B21_LegendaryStars.esl");
+            found.convertedRank = data->LookupForm<RE::ActorValueInfo>(0x54EBCA, "SeventySix.esm");
+            found.companionFaction = data->LookupForm<RE::TESFaction>(0x023C01, "Fallout4.esm");
+            for (const auto id : {0x06E5A5U, 0x013798U, 0x013795U})
+                if (auto* keyword = data->LookupForm<RE::BGSKeyword>(id, "Fallout4.esm")) found.petKeywords.push_back(keyword);
+            // Actor::vendorFaction is filled only when barter is asked for, so test membership of every Vendor-flagged
+            // faction (FACT 0x4000, as TESFaction::GetVendorFaction reads it).
             for (auto* faction : data->GetFormArray<RE::TESFaction>())
-                if (faction && (faction->data.flags & 0x4000)) vendorFactions.push_back(faction);
+                if (faction && (faction->data.flags & 0x4000)) found.vendorFactions.push_back(faction);
+            return found;
+        }();
+        // Line of sight is a ray cast: each NPC's answer is kept for a while and only a few are cast per update.
+        constexpr auto kSightFor = std::chrono::milliseconds(500);
+        constexpr int kSightCastsPerUpdate = 4;
+        const bool sightOnly = hud_ && MapModel::Get().Snapshot().preferences->minimapSightOnly;
+        const auto now = std::chrono::steady_clock::now();
+        int sightCasts = 0;
+        if (!sightOnly) sight_.clear();
+        else std::erase_if(sight_, [&](const auto& entry) { return now - entry.second.second > 4 * kSightFor; });
         for (const auto& handle : CompassActors()) {
             const auto reference = handle.get();
             auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
@@ -2484,14 +2821,30 @@ namespace fo76mm {
             auto name = PipboyGameString(actor->GetDisplayFullName());
             if (name.empty()) continue;
             auto* npc = actor->GetNPC();
-            const int stars = nearby_actor::LegendaryStars(b21Rank ? actor->GetActorValue(*b21Rank) : 0,
-                convertedRank ? actor->GetActorValue(*convertedRank) : 0,
+            const int stars = nearby_actor::LegendaryStars(forms.b21Rank ? actor->GetActorValue(*forms.b21Rank) : 0,
+                forms.convertedRank ? actor->GetActorValue(*forms.convertedRank) : 0,
                 npc && npc->HasApplicableKeywordString("EncTypeLegendary"));
+            const bool companion = forms.companionFaction && actor->IsInFaction(forms.companionFaction);
+            const auto* race = static_cast<const RE::BGSKeywordForm*>(actor->race);
+            const bool pet = companion && std::ranges::any_of(forms.petKeywords, [&](const RE::BGSKeyword* keyword) {
+                return actor->HasKeyword(keyword) || (race && race->HasKeyword(keyword));
+            });
             markers.push_back({{"id", "npc" + std::to_string(actor->GetFormID())}, {"kind", "actor"},
-                {"name", name}, {"px", px}, {"py", py}, {"level", std::max(0, int(actor->GetLevel()))},
+                {"name", name}, {"px", px}, {"py", py}, {"deg", actor->data.angle.z * 180.0 / std::numbers::pi},
+                {"level", std::max(0, int(actor->GetLevel()))},
                 {"stars", stars}, {"dead", false}, {"hostile", actor->GetHostileToActor(player)}, {"ft", false},
-                {"companion", companionFaction && actor->IsInFaction(companionFaction)}, {"detected", true},
-                {"vendor", std::ranges::any_of(vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); })}});
+                {"companion", companion}, {"pet", pet}, {"detected", true},
+                {"vendor", std::ranges::any_of(forms.vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); })}});
+            TagFloor(markers.back(), position.z);
+            if (sightOnly) {
+                auto [cached, added] = sight_.try_emplace(actor->GetFormID(), false, std::chrono::steady_clock::time_point{});
+                if (now - cached->second.second > kSightFor && sightCasts < kSightCastsPerUpdate) {
+                    ++sightCasts;
+                    bool picked = false;
+                    cached->second = {player->HasLOSToTarget(actor, &picked), now};
+                }
+                markers.back()["seen"] = cached->second.first;
+            }
         }
         std::sort(markers.begin(), markers.end(), [](const auto& a, const auto& b) { return a["id"] < b["id"]; });
         return markers;
@@ -2569,6 +2922,7 @@ namespace fo76mm {
         const auto json = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         if (json != lastActivities_) {
             lastActivities_ = json;
+            lastActors_.clear();  // this push carried NPCs of its own
             Emit("setActivities", json.c_str());
         }
     }
@@ -2699,9 +3053,53 @@ namespace fo76mm {
         Emit("setMapOverlays", result.dump().c_str());
     }
 
+    void MapBridge::RequestLiveMarkers() {
+        static std::atomic_bool pending{false};
+        if (pending.exchange(true)) return;
+        fusionui::QueueGameTask([] {
+            pending = false;
+            if (auto& bridge = Get(); bridge.Active()) bridge.PushLiveMarkers();
+        });
+    }
+
+    void MapBridge::PushLiveMarkers() {
+        if (!world_) return;
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        auto markers = nlohmann::json::array(), routeLines = nlohmann::json::array();
+        const auto onMap = [&](std::uint32_t worldID, double x, double y, double& px, double& py) {
+            auto* source = RE::TESForm::GetFormByID<RE::TESWorldSpace>(worldID);
+            if (!root || !source || !ProjectToParentMap(source, root, x, y)) return false;
+            WorldToPx(x, y, px, py);
+            return std::isfinite(px) && std::isfinite(py);
+        };
+        for (const auto& dyn : dynmarkers::All()) {
+            double px = 0, py = 0;
+            if (!mergedDynamic_.contains(dyn.id) && onMap(dyn.worldspaceFormID, dyn.x, dyn.y, px, py))
+                markers.push_back(DynamicMarkerEntry(dyn, px, py));
+        }
+        for (const auto& route : routes::Store().All()) {
+            double toX = 0, toY = 0, fromX = 0, fromY = 0;
+            if (!onMap(route.to.world, route.to.x, route.to.y, toX, toY)) continue;
+            const auto name = !route.toLabel.empty() ? route.toLabel
+                : route.label.empty() ? i18n::Text("Destination") : i18n::Format("Destination: {}", route.label);
+            markers.push_back({{"id", "route:" + route.id}, {"name", name}, {"sym", route.icon.empty() ? "fo4_PlayerSet" : route.icon},
+                               {"px", toX}, {"py", toY}, {"st", 1}, {"ft", false}});
+            if (onMap(route.from.world, route.from.x, route.from.y, fromX, fromY))
+                routeLines.push_back({{"ax", fromX}, {"ay", fromY}, {"bx", toX}, {"by", toY}});
+        }
+        Emit("setLiveMarkers", nlohmann::json{{"world", world_->id}, {"markers", markers}, {"routes", routeLines}}.dump(
+                                   -1, ' ', false, nlohmann::json::error_handler_t::replace));
+    }
+
     void MapBridge::ClearSession() {
         interior::Request(0);
         MapModel::Hud().Reset();
+        // The HUD map skips a push equal to its last one, which would leave the emptied model empty.
+        auto& hud = HudBridge();
+        hud.lastActivities_.clear();
+        hud.lastActors_.clear();
+        hud.lastDiscovery_.clear();
+        hud.lastFloors_.clear();
         trailWorld_ = nullptr;
         fogWorld_ = nullptr;
         travel_payment::Clear();
@@ -2711,7 +3109,10 @@ namespace fo76mm {
         nukeMapData_.clear();
         eventMapData_.clear();
         activityQuests_.clear();
+        parkedArmor = {};
         lastActivities_.clear();
+        lastDiscovery_.clear();
+        MapRegistry::Get().ForgetMarkers();
     }
 
     void MapBridge::SampleTrail() {
@@ -2720,6 +3121,8 @@ namespace fo76mm {
         auto* menus = RE::UI::GetSingleton();
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
+        if (menus && cell && !menus->menuMode && !menus->GetMenuOpen<RE::LoadingMenu>() && !menus->GetMenuOpen<RE::MainMenu>())
+            RememberPowerArmor();
         if (!menus || menus->menuMode || open_ || menus->GetMenuOpen<RE::LoadingMenu>() ||
             menus->GetMenuOpen<RE::MainMenu>() || !cell || !cell->IsExterior() || !cell->worldSpace ||
             !player->Get3D() || player->IsDead(false)) {
@@ -2771,9 +3174,10 @@ namespace fo76mm {
 
     void MapBridge::PushFog() {
         if (!world_) return;
+        auto& recorder = TrailRecorder::Get();
+        if (fogWorld_ == world_ && fogRevision_ == recorder.FogRevision()) return;
         auto* root = MapRegistry::Get().WorldForPack(world_);
-        auto [cells, revision] = TrailRecorder::Get().FogForWorld(root ? root->GetFormID() : 0);
-        if (fogWorld_ == world_ && fogRevision_ == revision) return;
+        auto [cells, revision] = recorder.FogForWorld(root ? root->GetFormID() : 0);
         FogState fog;
         fog.world = world_->id;
         fog.explored.reserve(cells.size());
@@ -2791,6 +3195,45 @@ namespace fo76mm {
         MapModel::Get().SetFog(std::move(fog));
         fogWorld_ = world_;
         fogRevision_ = revision;
+    }
+
+    void MapBridge::PushEnemyLevels() {
+        if (!world_) return;
+        const enemy_level::Reader reader;
+        EnemyLevelsState levels{world_->id, reader.Player(), {}};
+        const auto* root = enemyLevels_ == "map" ? MapRegistry::Get().WorldForPack(world_) : nullptr;
+        if (root) {
+            double left = 0, top = 0, right = 0, bottom = 0;
+            PxToWorld(0, 0, left, top);
+            PxToWorld(world_->mapW, world_->mapH, right, bottom);
+            const auto cell = [](double coordinate) { return enemy_level::CellOf(std::clamp(coordinate, -1048576.0, 1048576.0)); };
+            const int x0 = cell(std::min(left, right)), x1 = cell(std::max(left, right));
+            const int y0 = cell(std::min(top, bottom)), y1 = cell(std::max(top, bottom));
+            // Runs of one colour, short enough to follow the live map's ground.
+            constexpr int kRun = 4;
+            for (int y = y0; y <= y1; ++y) {
+                int start = x0;
+                std::optional<enemy_level::Danger> run;
+                for (int x = x0; x <= x1 + 1; ++x) {
+                    std::optional<enemy_level::Danger> danger;
+                    if (x <= x1)
+                        if (const auto level = reader.At(*root, x, y)) danger = enemy_level::Compare(*level, reader.Player());
+                    if (danger == run && x - start < kRun) continue;
+                    if (run) {
+                        double ax = 0, ay = 0, bx = 0, by = 0;
+                        WorldToPx(start * enemy_level::CellSize, y * enemy_level::CellSize, ax, ay);
+                        WorldToPx(x * enemy_level::CellSize, (y + 1) * enemy_level::CellSize, bx, by);
+                        const auto clampX = [&](double v) { return std::clamp(v, 0.0, static_cast<double>(world_->mapW)); };
+                        const auto clampY = [&](double v) { return std::clamp(v, 0.0, static_cast<double>(world_->mapH)); };
+                        levels.rects.push_back({clampX(std::min(ax, bx)), clampY(std::min(ay, by)),
+                            clampX(std::max(ax, bx)), clampY(std::max(ay, by)), *run});
+                    }
+                    run = danger;
+                    start = x;
+                }
+            }
+        }
+        MapModel::Get().SetEnemyLevels(std::move(levels));
     }
 
     void MapBridge::PushPins() {
@@ -2832,12 +3275,20 @@ namespace fo76mm {
         auto preferences = NormalizeMapPreferences(saved);
         preferences["mOpens"] = realtime_pipboy::MOpens(saved, Config().mOpens);
         pausesGame_ = preferences["pauseGame"];
+        // Out of map mode before the unpause is queued, so the world never runs a frame in it.
+        if (!pausesGame_) live::Leave();
         fusionui::SetPausesGame(ui::MapClient::Get(), pausesGame_);
+        if (const std::string mode = preferences["enemyLevels"]; mode != enemyLevels_) {
+            enemyLevels_ = mode;
+            if (Active()) PushEnemyLevels();
+        }
         paidTravel_ = preferences["paidTravel"];
         travelFromAllInteriors = preferences["travelFromAllInteriors"];
         survivalFastTravel = preferences["survivalFastTravel"];
         opensPipboy_ = preferences["mOpens"] == "pipboy";
         opensStandardPipboy_ = preferences["mOpens"] == "standard";
+        glanceHold_ = preferences["glanceHold"];
+        realistic::SetSide(preferences["realisticSize"]);
         TrailRecorder::Get().Configure(preferences["recordTrail"], preferences["trailInterval"]);
         travelConfirmation_.Clear();
         Emit("setMapPreferences", preferences.dump().c_str());
@@ -2858,6 +3309,15 @@ namespace fo76mm {
         UpdateHudMap();
     }
 
+    void MapBridge::ToggleMinimap() {
+        auto saved = nlohmann::json::parse(ui_settings::Read(UiSettingsPath()).GetString("Map", "Preferences", "{}"), nullptr, false);
+        if (!saved.is_object()) saved = nlohmann::json::object();
+        // Saving fills in every preference, which would replace FusionMap.toml's MOpens default.
+        saved["mOpens"] = realtime_pipboy::MOpens(saved, Config().mOpens);
+        saved["minimap"] = !MapModel::Get().Snapshot().preferences->minimap;
+        SetMapPreferences(saved.dump());
+    }
+
     void MapBridge::Input(const char* action, double x, double y) {
         if (std::strcmp(action, "device") == 0) gamepadInput_ = true;
         if (std::strcmp(action, "keyboard") == 0) { gamepadInput_ = false; return; }
@@ -2867,17 +3327,17 @@ namespace fo76mm {
     }
 
     void MapBridge::PushPlayer() {
+        auto& model = hud_ ? MapModel::Hud() : MapModel::Get();
         if (hud_ && interiorCell_) {
             auto* player = RE::PlayerCharacter::GetSingleton();
             const auto position = player->GetPosition();
             double x = 0, y = 0;
             WorldToPx(position.x, position.y, x, y);
-            Emit("setPlayer", nlohmann::json{{"px", x}, {"py", y},
-                {"deg", player->data.angle.z * 180.0 / std::numbers::pi}, {"show", true}}.dump());
+            model.SetPlayer({x, y, player->data.angle.z * 180.0 / std::numbers::pi, true, player->IsInCombat()});
             return;
         }
         if (world_ != MapRegistry::Get().Current()) {
-            Emit("setPlayer", "{\"show\":false}");
+            model.SetPlayer({});
             return;
         }
         auto* pc = RE::PlayerCharacter::GetSingleton();
@@ -2885,7 +3345,7 @@ namespace fo76mm {
         RE::TESWorldSpace* currentWorld = nullptr;
         RE::NiPoint3 position;
         if (!MapRegistry::Get().PlayerMapPosition(currentWorld, position)) {
-            Emit("setPlayer", "{\"show\":false}");
+            model.SetPlayer({});
             return;
         }
         auto* mapRoot = MapRegistry::Get().MapRoot(currentWorld);
@@ -2901,8 +3361,7 @@ namespace fo76mm {
             if (cell && cell->IsExterior() && !pc->IsDead(false)) TrailRecorder::Get().RevealFog(mapRoot->GetFormID(), worldX, worldY);
             PushFog();
         }
-        nlohmann::json j{ {"px", px}, {"py", py}, {"deg", deg}, {"show", true} };
-        Emit("setPlayer", j.dump().c_str());
+        model.SetPlayer({px, py, deg, true, pc->IsInCombat()});
     }
 
     void MapBridge::PushAccent() {
@@ -2939,7 +3398,7 @@ namespace fo76mm {
                 {"activityOpen", settings->activityOpen},
                 {"showReputation", settings->showReputation},
                 {"activityTab", settings->activityTab},
-                {"cursorSpeed", settings->cursorSpeed / 100.0},
+                {"cursorSpeed", fusionui::common::PointerMultiplier()},
                 {"layers", map_view::LoadLayers(UiSettingsPath())}
             };
         }
@@ -2948,32 +3407,21 @@ namespace fo76mm {
 
     void MapBridge::PushDiscovery() {
         if (!world_) return;
-        auto states = nlohmann::json::array();
-        auto* root = MapRegistry::Get().WorldForPack(world_);
+        auto& registry = MapRegistry::Get();
+        auto* root = registry.WorldForPack(world_);
         const auto worlds = world_->nativeDiscovery ? MapWorldspaces(root) : std::vector<RE::TESWorldSpace*>{root};
         auto* pipboy = RE::PipboyDataManager::GetSingleton();
         // Map marker -> ever cleared, for markers a LocTypeClearable location points at.
         std::unordered_map<std::uint32_t, bool> clearable;
-        if (auto* data = RE::TESDataHandler::GetSingleton()) {
-            static RE::BGSKeyword* clearableKeyword = [data]() -> RE::BGSKeyword* {
-                for (auto* keyword : data->GetFormArray<RE::BGSKeyword>())
-                    if (keyword && keyword->formEditorID == "LocTypeClearable") return keyword;
-                return nullptr;
-            }();
-            if (clearableKeyword) {
-                for (auto* location : data->GetFormArray<RE::BGSLocation>()) {
-                    if (!location || !location->HasKeyword(clearableKeyword)) continue;
-                    if (const auto marker = location->worldLocMarker.get()) {
-                        auto& cleared = clearable[marker->GetFormID()];
-                        cleared = cleared || location->everCleared;
-                    }
-                }
-            }
+        for (const auto& [location, marker] : registry.Clearable()) {
+            auto& cleared = clearable[marker];
+            cleared = cleared || location->everCleared;
         }
+        std::vector<DiscoveryRow> rows;
         for (auto* world : worlds) {
-            if (!world || !world->persistentCell) continue;
-            for (const auto& ptr : world->persistentCell->references) {
-                auto* marker = ptr ? ptr->GetMapMarkerData() : nullptr;
+            for (const auto& handle : registry.MarkerRefs(world)) {
+                const auto ref = handle.get();
+                auto* marker = ref ? ref->GetMapMarkerData() : nullptr;
                 if (!marker) continue;
                 int state;
                 if (world_->nativeDiscovery) {
@@ -2985,12 +3433,17 @@ namespace fo76mm {
                     }
                     const auto flags = MarkerFlags(marker);
                     state = map_marker::ResolveLocationState((flags & 0x01) != 0, pipboyVisible, (flags & 0x02) != 0);
-                } else state = static_cast<int>(DiscoveryTracker::Get().GetState(ptr->GetFormID()));
-                // The third element, 0/1 ever cleared, is only sent for clearable locations.
-                if (const auto it = clearable.find(ptr->GetFormID()); it != clearable.end())
-                    states.push_back({ptr->GetFormID() & 0xFFFFFF, state, it->second ? 1 : 0});
-                else states.push_back({ptr->GetFormID() & 0xFFFFFF, state});
+                } else state = static_cast<int>(DiscoveryTracker::Get().GetState(ref->GetFormID()));
+                const auto it = clearable.find(ref->GetFormID());
+                rows.push_back({ref->GetFormID() & 0xFFFFFF, state, it == clearable.end() ? -1 : it->second ? 1 : 0});
             }
+        }
+        if (rows == lastDiscovery_) return;
+        lastDiscovery_ = std::move(rows);
+        auto states = nlohmann::json::array();
+        for (const auto& [id, state, cleared] : lastDiscovery_) {
+            if (cleared < 0) states.push_back({id, state});
+            else states.push_back({id, state, cleared});
         }
         Emit("setDiscovery", states.dump().c_str());
     }
@@ -3020,8 +3473,8 @@ namespace fo76mm {
         // and is fast-travelable. CommonLib has PlayerCharacter::playerMapMarker (0xBC4) but not its setter.
         // SetCustomMapMarker(pc, &worldPos, assocCell) reuses or creates the marker ref, links assocCell (the
         // worldspace persistent cell, null-safe) and fires CustomMarkerUpdate.
-        // OG id 718111 -> 0xEA7220 (1.10.163, derived from the 1.10.155 PlayerCharacter neighbourhood and the
-        // +0x10 shift); AE id 2233021 -> 0xD63150 (1.11.221).
+        // OG id 718111 -> 0xEA7220 (1.10.163);
+        // AE id 2233021 -> 0xD63150 (1.11.221).
         if (pc) {
             auto* mapRoot = MapRegistry::Get().WorldForPack(world_);
             RE::TESObjectCELL* assoc =

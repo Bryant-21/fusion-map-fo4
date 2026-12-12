@@ -30,7 +30,8 @@ namespace fo76mm {
             const auto path = MapPackLoader::GameTexturePath(icon ? icon : "");
             if (path.empty()) return std::nullopt;
             int w = 0, h = 0;
-            if (!imgsize::ReadDdsHeader(gamefiles::Read(path, 128), w, h)) {
+            if (!imgsize::ReadDdsHeader(gamefiles::Read(path, 128), w, h) &&
+                !imgsize::ReadDdsHeader(gamefiles::ReadArchived(path, 128), w, h)) {
                 spdlog::warn("MapRegistry: {} map image {} is missing or not a DDS", world->editorID.c_str(), path);
                 return std::nullopt;
             }
@@ -247,6 +248,31 @@ namespace fo76mm {
         world = cached;
         position = player->exteriorPosition;
         return true;
+    }
+
+    const std::vector<RE::ObjectRefHandle>& MapRegistry::MarkerRefs(RE::TESWorldSpace* world) {
+        static const std::vector<RE::ObjectRefHandle> none;
+        if (!world || !world->persistentCell) return none;
+        auto& markers = markerRefs_[world->GetFormID()];
+        // An empty list is read again: the cell may not be filled yet.
+        if (markers.empty())
+            for (const auto& ref : world->persistentCell->references)
+                if (ref && ref->GetMapMarkerData()) markers.push_back(ref->GetHandle());
+        return markers;
+    }
+
+    const std::vector<std::pair<RE::BGSLocation*, std::uint32_t>>& MapRegistry::Clearable() {
+        auto* data = RE::TESDataHandler::GetSingleton();
+        if (!data || !clearable_.empty()) return clearable_;
+        for (auto* keyword : data->GetFormArray<RE::BGSKeyword>()) {
+            if (!keyword || !(keyword->formEditorID == "LocTypeClearable")) continue;
+            for (auto* location : data->GetFormArray<RE::BGSLocation>()) {
+                if (!location || !location->HasKeyword(keyword)) continue;
+                if (const auto marker = location->worldLocMarker.get()) clearable_.emplace_back(location, marker->GetFormID());
+            }
+            break;
+        }
+        return clearable_;
     }
 
     const MapPack* MapRegistry::Current() const {

@@ -6,6 +6,7 @@
 #include "map/view/ViewTransform.h"
 #include "map/view/Workshop.h"
 #include "map/ExplorationTrail.h"
+#include "map/EnemyLevel.h"
 #include "map/ExplorationFog.h"
 #include "map/Topography.h"
 
@@ -20,6 +21,10 @@
 #include <vector>
 
 // The UI renders from an immutable snapshot of this state.
+namespace fo76mm::swf {
+    class Movie;
+}
+
 namespace fo76mm {
     inline constexpr const char* kDefaultMapMode = "live";
 
@@ -27,7 +32,7 @@ namespace fo76mm {
         std::string id, worldspace, title, image, nukeImage, settingsKey;
         double mapW = 0, mapH = 0, markerScale = 0.75, markerDefaultScale = 0.75;
         bool markerColorize = false, hasBaked = false, playerWorld = true;
-        std::string markerColor, markerDefaultColor;
+        std::string markerColor, markerDefaultColor, markerColorSet;
         std::optional<view::SavedView> savedView;
         topo::Bounds worldBounds;
         std::string terrainPlugin;
@@ -83,20 +88,34 @@ namespace fo76mm {
         bool friendly = true, enemies = true, companions = true, corpses = true, vendors = true, legendaryOnly = false, detectedOnly = false,
              alternateColors = false, clusters = true, legend = false, questMarkerPreview = true, paidTravel = false,
              travelFromAllInteriors = false, survivalFastTravel = false, arrowQuestNames = false;
-        double actorRadius = 8192, textScale = 1.0;
+        double actorRadius = 8192, textScale = 1.0, interfaceScale = 1.0;
         std::string colorblindPalette = "off";
         std::string uiColor = "hud", workshopMode = "standard";
+        bool questArt = true;  // the quest's Vault Boy movie on its expanded card
+        std::string questTab = "all", questSort = "tracked";  // view::quests::Tabs, Sorts
         std::string mOpens = "fullscreen";  // what M opens: "fullscreen", "pipboy" (the realtime glance) or "standard" (the game's Pip-Boy)
         double glanceRange = 12288;  // the realtime glance map, centre to edge in game units
         bool glanceRealistic = false;  // the realtime glance shows interiors as the colour render
+        bool glanceHold = false;  // the realtime glance is up only while the map key is held
+        int realisticSize = 8192;  // pixels along a side of the Realistic render
         bool pauseGame = true, recordTrail = true, showTrail = true, fogOfWar = false;
-        bool trailAllSessions = false, showSupplyLines = true, interiorDoors = false, townNames = false;
+        bool trailAllSessions = false, showSupplyLines = true, interiorDoors = false, outdoorDoors = false, townNames = false, characterInfo = false;
+        bool untrackedQuests = true;
+        std::string enemyLevels = "off";  // "off", "tooltips" or "map" (tooltips too)
+        double outdoorDoorRange = 4096;  // game units
+        bool twelveHourClock = false;
         double trailInterval = 5;
-        bool minimap = false, minimapRealistic = false;
+        bool minimap = false, minimapRealistic = false, minimapNorthUp = false;
         std::string minimapShape = "circle", minimapBorder = "hud";
         // Outdoors: "auto" (the full-screen Map Style), "standard", "realistic", "live" or a topography style id.
         std::string minimapStyle = "standard", glanceStyle = "auto";
-        double minimapX = 1, minimapY = 0, minimapSize = 260, minimapRange = 8192;
+        double minimapX = 1, minimapY = 0, minimapSize = 260, minimapRange = 8192, minimapOpacity = 1, minimapIconScale = 1;
+        double minimapInteriorRange = 4096;  // indoors; minimapRange is outdoors. Interiors are small, so closer.
+        // NPC shapes: kMinimapActorShapes. Quest edge: "inside", "on" or "outside" the border.
+        std::string minimapEnemyShape = "icon", minimapFriendlyShape = "icon", minimapCompanionShape = "icon", minimapQuestEdge = "inside";
+        bool minimapSightOnly = false, minimapEnemiesInCombat = false;
+        // Map Options > Appearance, on every map: "" or "#RRGGBB", over the colorblind palette and color scheme.
+        std::string iconEnemyColor, iconFriendlyColor, iconCompanionColor, iconQuestColor, iconPlayerColor;
         std::uint32_t locationCategories = view::AllLocationCategories, savedLocationCategories = view::AllLocationCategories;
     };
 
@@ -113,6 +132,17 @@ namespace fo76mm {
         std::vector<fog::Rect> explored;
     };
 
+    // Map pixels.
+    struct EnemyLevelsState {
+        struct Rect {
+            double left, top, right, bottom;
+            enemy_level::Danger danger;
+        };
+        std::string world;
+        int playerLevel = 0;
+        std::vector<Rect> rects;
+    };
+
     struct Pin {
         std::uint32_t id = 0;
         std::string region, name, category;
@@ -121,14 +151,18 @@ namespace fo76mm {
 
     struct PlayerState {
         double px = 0, py = 0, deg = 0;
-        bool show = false;
+        bool show = false, combat = false;
+        bool operator==(const PlayerState&) const = default;
     };
 
     // Negative: the game did not report that value.
     struct StatusState {
         bool hasCalendar = false;
         int year = 0, month = 0, day = 0, hour = 0, minute = 0;
+        double clock = 0;  // game minutes since midnight
         double caps = -1, scrip = -1, weight = -1, maxWeight = -1;
+        double level = -1, health = -1, maxHealth = -1;  // with `weapon`, sent only while characterInfo is on
+        std::string weapon;
     };
 
     struct WaypointState {
@@ -157,11 +191,18 @@ namespace fo76mm {
     struct ActivityEntry {
         view::Activity base;
         int stage = 0;
+        std::string art;                           // its Vault Boy movie, under Interface
+        std::string category = "side";             // view::quests::Category
+        int recent = -1;                           // view::quests::Row::recent
         std::vector<Objective> objectives;
         // Event details (Tales SetEventMapData): countdown phase, seconds left when received, difficulty, rewards.
         std::string phase, difficulty;
         std::optional<double> remainingSeconds;
         std::vector<std::string> rewards;
+    };
+    struct QuestArt {
+        std::string path;
+        std::shared_ptr<const swf::Movie> movie;   // null: cannot be played
     };
     struct ActivityMarker {
         view::Marker marker;                       // marker.activity links to ActivityEntry::base.id
@@ -185,7 +226,6 @@ namespace fo76mm {
         std::string world;
         std::vector<ActivityEntry> entries;
         std::vector<ActivityMarker> markers;
-        std::vector<view::Marker> actors;
         std::vector<WorldState::Workshop> workshops;
         std::vector<ActivityMarker> areas;
         MissionSource dailyOps, expeditions, raids;
@@ -255,6 +295,22 @@ namespace fo76mm {
         std::uint64_t notices = 0;                 // bumps on every notice, even a repeated one
     };
 
+    // In `world`'s map pixels.
+    struct LiveMarkersState {
+        struct Route {
+            double ax = 0, ay = 0, bx = 0, by = 0;
+        };
+        std::string world;
+        std::vector<view::Marker> markers;
+        std::vector<Route> routes;
+    };
+
+    struct DestinationPickState {
+        bool active = false;
+        std::uint32_t sequence = 0;
+        std::string title, label;
+    };
+
     struct InfestationsState {
         struct Layer {
             std::string src;
@@ -272,6 +328,11 @@ namespace fo76mm {
         std::vector<Fog> fogs;
     };
 
+    // An interior's floors, bottom first; shown -1 = all of them together.
+    struct FloorState {
+        int count = 1, shown = -1;
+    };
+
     struct MapState {
         std::shared_ptr<const WorldState> world;
         std::shared_ptr<const ConfigState> config = std::make_shared<ConfigState>();
@@ -284,6 +345,7 @@ namespace fo76mm {
         std::shared_ptr<const std::unordered_map<std::uint32_t, bool>> cleared =
             std::make_shared<std::unordered_map<std::uint32_t, bool>>();
         std::shared_ptr<const FogState> fog = std::make_shared<FogState>();
+        std::shared_ptr<const EnemyLevelsState> enemyLevels = std::make_shared<EnemyLevelsState>();
         std::shared_ptr<const PlayerState> player = std::make_shared<PlayerState>();
         std::shared_ptr<const StatusState> status = std::make_shared<StatusState>();
         std::shared_ptr<const WaypointState> waypoint = std::make_shared<WaypointState>();
@@ -291,13 +353,19 @@ namespace fo76mm {
         std::shared_ptr<const TravelQuote> travelQuote;
         std::shared_ptr<const TravelQuote> travelPreview;
         std::shared_ptr<const ActivitiesState> activities = std::make_shared<ActivitiesState>();
+        std::shared_ptr<const QuestArt> questArt;  // the last one asked for
+        // Apart from `activities`: NPCs update ten times a second.
+        std::shared_ptr<const std::vector<view::Marker>> actors = std::make_shared<std::vector<view::Marker>>();
         std::shared_ptr<const PhotoGalleryState> photos = std::make_shared<PhotoGalleryState>();
         std::shared_ptr<const OverlaysState> overlays = std::make_shared<OverlaysState>();
         std::shared_ptr<const ReputationState> reputation = std::make_shared<ReputationState>();
         std::shared_ptr<const RespawnState> respawn = std::make_shared<RespawnState>();
         std::shared_ptr<const InfestationsState> infestations = std::make_shared<InfestationsState>();
+        std::shared_ptr<const LiveMarkersState> liveMarkers = std::make_shared<LiveMarkersState>();
+        std::shared_ptr<const DestinationPickState> destinationPick = std::make_shared<DestinationPickState>();
         std::uint32_t accent = 0xFFA0E018;  // IM_COL32 order (ABGR) of #18e0a0
         std::uint32_t hudColor = 0xFFFFFFFF;
+        FloorState floors;
         bool gamepad = false, interiorView = false, interiorAvailable = false;
         std::uint64_t showCount = 0, hideCount = 0, sessionResets = 0, centerRequests = 0;
         // Set when the Pip-Boy's "Show on Map" picks a marker id (for a quest, its "a<quest>_" prefix).
@@ -323,6 +391,11 @@ namespace fo76mm {
         void ShareSettings(const MapState& source);
         void SetTrail(TrailState trail);
         void SetFog(FogState fog);
+        void SetEnemyLevels(EnemyLevelsState levels);
+        // Game thread.
+        void SetPlayer(PlayerState player);
+        void SetQuestArt(QuestArt art);
+        bool HasWorld();
         // Render thread: a consistent copy of the part pointers.
         MapState Snapshot();
         std::vector<std::string> TakeNotices();

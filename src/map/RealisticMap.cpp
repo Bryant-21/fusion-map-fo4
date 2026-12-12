@@ -8,19 +8,30 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <spdlog/spdlog.h>
 
 namespace fo76mm::realistic {
     namespace {
-        constexpr int kSide = 8192;
+        constexpr int kSmallestSide = 4096, kDefaultSide = 8192, kLargestSide = 16384;
+        // Above kDefaultSide the renderer writes BC7 with mips down to one 4x4 block (crates/fsm_world_render/src/mips.rs).
+        constexpr std::uint32_t MipCount(int side) { return static_cast<std::uint32_t>(std::bit_width(static_cast<unsigned>(side)) - 2); }
+        constexpr std::uint64_t FileSize(int side) {
+            if (side <= kDefaultSide) return 128ULL + static_cast<std::uint64_t>(side) * side * 4;
+            std::uint64_t size = 148;
+            for (std::uint64_t mip = side; mip >= 4; mip /= 2) size += mip * mip;
+            return size;
+        }
         using Clock = std::chrono::steady_clock;
         // Mirrors FsmWorldRenderRequest in crates/fsm_world_render/src/lib.rs.
         struct RenderRequest {
@@ -57,14 +68,26 @@ namespace fo76mm::realistic {
             hash.Add(std::format("{},{},{},{}", r.bounds.left, r.bounds.top, r.bounds.right, r.bounds.bottom));
             return topo::CacheKey(r.world) + "-" + hash.Hex();
         }
-        bool ValidImage(const std::filesystem::path& path) {
+        bool ValidImage(const std::filesystem::path& path, int side) {
             std::ifstream file(path, std::ios::binary);
-            std::array<std::uint32_t, 32> header{};
+            std::array<std::uint32_t, 37> header{};
             if (!file.read(reinterpret_cast<char*>(header.data()), sizeof(header))) return false;
             std::error_code error;
-            return header[0] == 0x20534444 && header[1] == 124 && header[3] == kSide && header[4] == kSide && header[7] <= 1 &&
-                header[19] == 32 && (header[20] & 0x44) == 0x40 && header[21] == 0 && header[22] == 32 &&
-                std::filesystem::file_size(path, error) == 128ULL + static_cast<std::uint64_t>(kSide) * kSide * 4 && !error;
+            const auto pixels = static_cast<std::uint32_t>(side);
+            if (header[0] != 0x20534444 || header[1] != 124 || header[3] != pixels || header[4] != pixels || header[19] != 32 ||
+                std::filesystem::file_size(path, error) != FileSize(side) || error) return false;
+            if (side > kDefaultSide)
+                return header[7] == MipCount(side) && header[20] == 4 && header[21] == 0x30315844 && header[32] == 98;
+            return header[7] <= 1 && (header[20] & 0x44) == 0x40 && header[21] == 0 && header[22] == 32;
+        }
+        // The largest size renders inside the game, so it also needs free memory.
+        bool Fits(const std::filesystem::path& folder, int side) {
+            constexpr std::uint64_t kMargin = 256ULL << 20, kRenderMemory = 2ULL << 30;
+            std::error_code error;
+            const auto disk = std::filesystem::space(folder, error);
+            if (!error && disk.available < FileSize(side) + kMargin) return false;
+            MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
+            return side < kLargestSide || !GlobalMemoryStatusEx(&memory) || memory.ullAvailPageFile >= kRenderMemory;
         }
         topo::Bounds Frame(const topo::Bounds& b) {
             const double span = std::max(b.right - b.left, b.top - b.bottom);
@@ -88,17 +111,20 @@ namespace fo76mm::realistic {
             }
             std::shared_ptr<const Image> Request(const topo::Request& request) {
                 std::scoped_lock lock(mutex_);
-                for (const auto& entry : entries_) if (entry.request == request) return entry.image;
-                auto image = std::make_shared<Image>();
-                image->status = i18n::Text("Checking whole-world render cache...");
-                if (plugins_.empty() || !request.bounds.Valid() || request.plugin.empty() || topo::CacheKey(request.world).empty())
-                    image->status = i18n::Text("Worldspace render inputs are unavailable.");
-                else {
-                    pending_.push_back(entries_.size());
-                    wake_.notify_one();
-                }
-                entries_.push_back({request, image});
-                return image;
+                last_ = request;
+                return Find(request);
+            }
+            void SetSide(int side) {
+                std::scoped_lock lock(mutex_);
+                const bool changed = std::exchange(sideSet_, true) && side != side_;
+                side_ = side;
+                if (!changed) return;
+                cancel_.request_stop(); cancel_ = std::stop_source{};
+                ++generation_;
+                entries_.clear(); pending_.clear();
+                purge_ = true;
+                if (last_) Find(*last_);
+                wake_.notify_one();
             }
             // Cancels every render in flight; the other worlds' entries re-request and reuse their caches.
             void Rebake(const topo::Request& request) {
@@ -115,13 +141,35 @@ namespace fo76mm::realistic {
             }
         private:
             struct Entry { topo::Request request; std::shared_ptr<const Image> image; };
+            std::shared_ptr<const Image> Find(const topo::Request& request) {
+                for (const auto& entry : entries_) if (entry.request == request) return entry.image;
+                auto image = std::make_shared<Image>();
+                image->status = i18n::Text("Checking whole-world render cache...");
+                if (plugins_.empty() || !request.bounds.Valid() || request.plugin.empty() || topo::CacheKey(request.world).empty())
+                    image->status = i18n::Text("Worldspace render inputs are unavailable.");
+                else {
+                    pending_.push_back(entries_.size());
+                    wake_.notify_one();
+                }
+                entries_.push_back({request, image});
+                return image;
+            }
+            static void Purge(const std::filesystem::path& cache) {
+                std::error_code error;
+                for (std::filesystem::directory_iterator world(cache, error), end; !error && world != end; world.increment(error)) {
+                    std::error_code ignored;
+                    std::filesystem::remove(world->path() / "inputs.txt", ignored);
+                    std::filesystem::remove(world->path() / "map.dds", ignored);
+                }
+                spdlog::info("realistic map: cleared the cached images for a new render size");
+            }
             void Publish(std::size_t entry, std::uint64_t generation, Image image) {
                 std::scoped_lock lock(mutex_);
                 if (generation == generation_) entries_[entry].image = std::make_shared<Image>(std::move(image));
             }
             void Render(const std::filesystem::path& renderer, const std::vector<std::filesystem::path>& plugins,
                         const std::filesystem::path& data, const std::filesystem::path& output, const topo::Request& request,
-                        const topo::Bounds& frame, std::stop_token stop, std::size_t entry, std::uint64_t generation) {
+                        const topo::Bounds& frame, int side, std::stop_token stop, std::size_t entry, std::uint64_t generation) {
                 const auto library = LoadLibraryW(renderer.c_str());
                 if (!library) throw std::runtime_error(std::format("Cannot load the world renderer (Windows error {})", GetLastError()));
                 const auto unload = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>(library, &FreeLibrary);
@@ -136,7 +184,7 @@ namespace fo76mm::realistic {
                 std::atomic<int> cancel = 0, progress = 0;
                 const RenderRequest call{pointers.data(), static_cast<std::uint32_t>(pointers.size()), dataText.c_str(),
                     request.plugin.c_str(), request.object, frame.left, frame.top, frame.right, frame.bottom,
-                    kSide, 2, outputText.c_str(), &cancel, &progress};
+                    static_cast<std::uint32_t>(side), 2, outputText.c_str(), &cancel, &progress};
                 std::array<char, 1024> message{};
                 std::atomic<int> code = -1;
                 std::thread worker([&] {
@@ -151,17 +199,24 @@ namespace fo76mm::realistic {
                 worker.join();
                 if (stop.stop_requested()) throw std::runtime_error("World render cancelled");
                 if (code != 0) throw std::runtime_error(std::format("World renderer failed: {}", message.data()));
-                if (!ValidImage(output)) throw std::runtime_error("World renderer produced an incomplete image");
+                if (!ValidImage(output, side)) throw std::runtime_error("World renderer produced an incomplete image");
                 spdlog::info("realistic map: rendered {}", message.data());
             }
             void Work(std::stop_token stop) {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 while (!stop.stop_requested()) {
                     std::unique_lock lock(mutex_);
-                    if (!wake_.wait(lock, stop, [this] { return !pending_.empty(); })) return;
+                    if (!wake_.wait(lock, stop, [this] { return purge_ || !pending_.empty(); })) return;
+                    if (std::exchange(purge_, false)) {
+                        const auto cache = cache_;
+                        lock.unlock();
+                        Purge(cache);
+                        continue;
+                    }
                     const auto entry = pending_.front(); pending_.pop_front();
                     const auto request = entries_[entry].request;
                     const auto generation = generation_;
+                    const auto chosen = side_;
                     const auto plugins = plugins_;
                     const auto data = data_, cache = cache_, renderer = renderer_;
                     const auto cancel = cancel_.get_token();
@@ -170,10 +225,6 @@ namespace fo76mm::realistic {
                     const auto part = folder / "map.part.dds", image = folder / "map.dds";
                     try {
                         if (!std::filesystem::is_regular_file(renderer)) throw std::runtime_error("Whole-world renderer is missing from the mod installation");
-                        Fingerprint fingerprint;
-                        fingerprint.Add("b21-realistic-v6-terrain-lod-objects-8192"); fingerprint.Add(RequestKey(request));
-                        fingerprint.File(renderer);
-                        for (const auto& plugin : plugins) fingerprint.File(plugin);
                         std::vector<std::filesystem::path> assets;
                         for (const auto& file : std::filesystem::directory_iterator(data))
                             if (file.is_regular_file() && _wcsicmp(file.path().extension().c_str(), L".ba2") == 0) assets.push_back(file.path());
@@ -187,16 +238,32 @@ namespace fo76mm::realistic {
                         }
                         std::ranges::sort(assets);
                         // shortcut: size/mtime invalidation; remove the cache after tools preserve both while replacing assets.
-                        for (const auto& asset : assets) fingerprint.File(asset);
-                        const auto signature = fingerprint.Hex();
+                        const auto sign = [&](int side) {
+                            Fingerprint fingerprint;
+                            fingerprint.Add(std::format("b21-realistic-v6-terrain-lod-objects-{}", side)); fingerprint.Add(RequestKey(request));
+                            fingerprint.File(renderer);
+                            for (const auto& plugin : plugins) fingerprint.File(plugin);
+                            for (const auto& asset : assets) fingerprint.File(asset);
+                            return fingerprint.Hex();
+                        };
                         std::string previous;
                         std::ifstream(folder / "inputs.txt") >> previous;
                         const auto frame = Frame(request.bounds);
-                        if (previous != signature || !ValidImage(image)) {
-                            std::filesystem::create_directories(folder);
+                        std::filesystem::create_directories(folder);
+                        // 16K of a world under eight cells wide would be finer than the landscape's own textures.
+                        int side = frame.right - frame.left < 8 * 4096.0 ? std::min(chosen, kDefaultSide) : chosen;
+                        std::string signature;
+                        bool cached = false;
+                        for (;; side /= 2) {
+                            signature = sign(side);
+                            cached = previous == signature && ValidImage(image, side);
+                            if (cached || side <= kSmallestSide || Fits(folder, side)) break;
+                            spdlog::warn("realistic map {}: no room for a {} render", request.world, side);
+                        }
+                        if (!cached) {
                             std::filesystem::remove(part);
                             Publish(entry, generation, {{}, {}, i18n::Text("Starting background terrain render...")});
-                            Render(renderer, plugins, data, part, request, frame, cancel, entry, generation);
+                            Render(renderer, plugins, data, part, request, frame, side, cancel, entry, generation);
                             if (cancel.stop_requested()) throw std::runtime_error("World render cancelled");
                             if (!MoveFileExW(part.c_str(), image.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
                                 throw std::runtime_error("Cannot publish completed world render");
@@ -221,6 +288,9 @@ namespace fo76mm::realistic {
             std::condition_variable_any wake_;
             std::stop_source cancel_;
             std::uint64_t generation_ = 0;
+            int side_ = kDefaultSide;
+            bool sideSet_ = false, purge_ = false;
+            std::optional<topo::Request> last_;
             std::vector<std::filesystem::path> plugins_;
             std::filesystem::path data_, cache_, renderer_;
             std::vector<Entry> entries_;
@@ -235,4 +305,5 @@ namespace fo76mm::realistic {
     }
     std::shared_ptr<const Image> RequestWorld(const topo::Request& request) { return Instance().Request(request); }
     void Rebake(const topo::Request& request) { Instance().Rebake(request); }
+    void SetSide(int side) { Instance().SetSide(side); }
 }

@@ -37,20 +37,17 @@ namespace fo76mm::ui {
                 state.world = model.world;
                 state.haveCentered = false;
                 state.viewDirty = false;
-                state.activities.reset();
                 state.minimapActors.clear();
                 state.seenTrail.reset();
                 state.minimapPlayer = *model.player;
                 state.markerColor = model.world->markerColor;
                 state.markerColorize = model.world->markerColorize;
+                state.markerColorSet = model.world->markerColorSet;
                 client.UsePackAtlas(model.world->id, model.world->scenePlugin);
             }
-            if (state.activities != model.activities || state.pins != model.pins) {
-                state.activities = model.activities;
-                state.pins = model.pins;
-                state.markers = MergeMarkers(*model.world, {}, *model.pins, model.activities.get());
+            if (state.localMarkers.Sync(model)) {
                 std::erase_if(state.minimapActors, [&](const auto& item) {
-                    return std::ranges::none_of(model.activities->actors, [&](const auto& actor) { return actor.id == item.first; });
+                    return std::ranges::none_of(*model.actors, [&](const auto& actor) { return actor.id == item.first; });
                 });
             }
             return true;
@@ -102,20 +99,53 @@ namespace fo76mm::ui {
             }
         }
 
-        void Marker(MapClient& client, ImDrawList* list, const view::Marker& marker, ImVec2 at, float size,
-                    const view::VisibilityContext& visibility, const view::PaletteContext& context) {
-            const auto palette = view::MarkerPalette(marker, visibility, context);
-            const auto color = Color(palette.bright);
-            if (marker.kind == view::MarkerKind::Actor) {
-                DrawActorIcon(list, marker, visibility.actors, at, size * 0.6F, palette);
+        // `angle` turns the arrow clockwise from up, in radians.
+        void ActorShape(ImDrawList* list, std::string_view shape, ImVec2 at, float r, float angle, ImU32 fill, ImU32 rim) {
+            if (shape == "dot") {
+                list->AddCircleFilled(at, r, fill);
+                list->AddCircle(at, r, rim, 0, r / 3);
                 return;
             }
-            if (DrawBuiltinIcon(list, marker.sym, at, size, 1, context.colorblindPalette, marker.tracked, marker.mainQuest)) return;
-            if (!client.DrawMarkerIcon(list, marker.sym, at, size,
-                {Color(palette.shadow), Color(palette.dim), Color(palette.mid), color})) list->AddCircle(at, size * 0.25F, color);
+            const float c = std::cos(angle), s = std::sin(angle);
+            const auto turned = [&](float x, float y) { return ImVec2{at.x + (x * c - y * s) * r, at.y + (x * s + y * c) * r}; };
+            std::vector<ImVec2> points;
+            if (shape == "arrow") points = {turned(0, -1.3F), turned(1, 1), turned(0, 0.45F), turned(-1, 1)};
+            else if (shape == "diamond") points = {{at.x, at.y - 1.25F * r}, {at.x + r, at.y}, {at.x, at.y + 1.25F * r}, {at.x - r, at.y}};
+            else points = {{at.x - 0.85F * r, at.y - 0.85F * r}, {at.x + 0.85F * r, at.y - 0.85F * r},
+                           {at.x + 0.85F * r, at.y + 0.85F * r}, {at.x - 0.85F * r, at.y + 0.85F * r}};
+            list->AddConcavePolyFilled(points.data(), static_cast<int>(points.size()), fill);
+            list->AddPolyline(points.data(), static_cast<int>(points.size()), rim, ImDrawFlags_Closed, r / 3);
         }
 
-        void Image(MapClient& client, ImDrawList* list, ImVec2 center, mini::Projection projection,
+        // The HUD minimap's own NPC shapes; the Pip-Boy glance passes none.
+        struct IconChoices {
+            const PreferencesState& preferences;
+            double heading;  // the minimap's, in degrees
+        };
+
+        void Marker(MapClient& client, ImDrawList* list, const view::Marker& marker, ImVec2 at, float size,
+                    const view::VisibilityContext& visibility, const view::PaletteContext& context, const IconChoices* choices) {
+            const auto palette = view::MarkerPalette(marker, visibility, context);
+            const auto alpha = view::FloorAlpha(marker, visibility);
+            if (marker.kind == view::MarkerKind::Actor) {
+                std::string_view shape = "icon";
+                if (choices && !marker.dead) {
+                    const auto& p = choices->preferences;
+                    shape = marker.companion ? p.minimapCompanionShape : marker.hostile ? p.minimapEnemyShape : p.minimapFriendlyShape;
+                }
+                if (shape == "icon") DrawActorIcon(list, marker, visibility.actors, at, size * 0.6F, palette, alpha);
+                else ActorShape(list, shape, at, size * 0.24F, static_cast<float>((marker.deg - choices->heading) * std::numbers::pi / 180.0),
+                    Color(palette.bright, static_cast<int>(alpha * 255)), IM_COL32(0x18, 0x1C, 0x1D, static_cast<int>(alpha * 255)));
+                return;
+            }
+            if (DrawBuiltinIcon(list, marker.sym, at, size, alpha, context.colorblindPalette, marker.tracked, marker.mainQuest)) return;
+            const auto color = Color(palette.bright, static_cast<int>(alpha * 255));
+            if (!client.DrawMarkerIcon(list, marker.sym, at, size,
+                {Color(palette.shadow), Color(palette.dim), Color(palette.mid), Color(palette.bright)}, alpha)) list->AddCircle(at, size * 0.25F, color);
+        }
+
+        // Returns the share of the minimap an outdoor image covers.
+        float Image(MapClient& client, ImDrawList* list, ImVec2 center, mini::Projection projection,
                    const std::vector<mini::Point>& boundary, ImU32 tint, std::string_view style) {
             const auto& world = *client.Model().world;
             const bool outdoors = !world.image.starts_with("interior:");
@@ -179,7 +209,7 @@ namespace fo76mm::ui {
                 reframe(terrain->bounds);
             else terrain = nullptr;
             if (!texture && !world.image.starts_with(MapPackLoader::kDrawnPrefix)) texture = client.MapTexture(world.image);
-            if (!texture) { liveOver(); return; }
+            if (!texture) { liveOver(); return 0; }
             bool shaded = false;
             if (terrain && mini::ClipToMap(boundary, projection, width, height).size() >= 3) {
                 auto shading = *client.Model().config;
@@ -190,6 +220,7 @@ namespace fo76mm::ui {
             fill(*texture, projection, width, height, tint, 0, 0, width, height);
             if (shaded) list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
             liveOver();
+            return outdoors ? static_cast<float>(mini::Area(mini::ClipToMap(boundary, projection, width, height)) / mini::Area(boundary)) : 0;
         }
     }
 
@@ -281,16 +312,19 @@ namespace fo76mm::ui {
             std::string_view shape, border;
             ImU32 accent;
             std::string_view style;  // the saved choice; "auto" follows the full-screen Map Style
+            bool northUp = false;
+            float opacity = 1, icons = 1;
+            bool hud = false;  // the HUD minimap, which takes the Minimap Icons settings
         };
 
-        // The player-centred, heading-up map shared by the HUD minimap and the Pip-Boy glance.
+        // The player-centred map shared by the HUD minimap and the Pip-Boy glance.
         void DrawLocalMap(MapClient& client, const fusionui::FrameContext& frame, const LocalMap& layout) {
             auto& state = client.State();
             if (!Sync(client)) return;
             const auto& model = client.Model();
             const auto& world = *model.world;
             const auto preferences = MapModel::Get().Snapshot().preferences;
-            const auto [center, radius, scale, range, shape, border, accent, choice] = layout;
+            const auto [center, radius, scale, range, shape, border, accent, choice, northUp, opacity, icons, hud] = layout;
             const double unitsX = (world.worldBounds.right - world.worldBounds.left) / world.mapW;
             const double unitsY = (world.worldBounds.top - world.worldBounds.bottom) / world.mapH;
             const float ease = 1 - std::exp(-30 * frame.deltaSeconds);
@@ -300,41 +334,53 @@ namespace fo76mm::ui {
             smooth.px = std::lerp(smooth.px, player.px, ease);
             smooth.py = std::lerp(smooth.py, player.py, ease);
             smooth.deg += std::remainder(player.deg - smooth.deg, 360.0) * ease;
-            const mini::Projection projection{smooth.px, smooth.py, smooth.deg, unitsX, unitsY, radius - 3 * scale, range};
+            const double heading = northUp ? 0 : smooth.deg;
+            const float icon = scale * icons;
+            const mini::Projection projection{smooth.px, smooth.py, heading, unitsX, unitsY, radius - 3 * scale, range};
             const auto boundary = mini::Boundary(projection.radius, shape);
             std::vector<ImVec2> outline;
             for (const auto p : boundary) outline.push_back({center.x + static_cast<float>(p.x), center.y + static_cast<float>(p.y)});
             auto* list = ImGui::GetBackgroundDrawList();
+            const int firstVertex = list->VtxBuffer.Size;
             list->AddConvexPolyFilled(outline.data(), static_cast<int>(outline.size()), IM_COL32(12, 17, 15, 235));
-            Image(client, list, center, projection, boundary, world.image.starts_with("interior:") && !preferences->minimapRealistic ? accent : IM_COL32_WHITE,
+            const int backingEnd = list->VtxBuffer.Size;
+            const float covered = Image(client, list, center, projection, boundary, world.image.starts_with("interior:") && !preferences->minimapRealistic ? accent : IM_COL32_WHITE,
                 LocalMapStyle(choice, model.config->mapMode));
             if (preferences->showTrail && model.trail->world == world.id)
                 Trail(list, state, model, center, projection, shape, scale);
             const auto visibility = MakeVisibility(state, model);
             const auto palette = MakePaletteContext(state, model);
-            const auto edge = mini::Boundary(projection.radius - 14 * scale, shape);
+            const IconChoices choices{*preferences, heading};
+            const auto* chosen = hud ? &choices : nullptr;
+            const std::string_view questEdge = hud ? std::string_view(preferences->minimapQuestEdge) : "inside";
+            const auto edge = mini::Boundary(projection.radius + (questEdge == "on" ? 0 : questEdge == "outside" ? 12 : -14) * icon, shape);
             // Out of range, a tracked objective rides the frame toward it, turning and sliding as the player moves.
             const auto arrow = [&](mini::Point point, ImU32 fill, bool waypoint, const std::string& name = {}) {
                 mini::Point from{0, 0};
                 if (!mini::ClipLine(from, point, edge)) return;
                 const ImVec2 at{center.x + static_cast<float>(point.x), center.y + static_cast<float>(point.y)};
                 const auto angle = static_cast<float>(std::atan2(point.y, point.x));
-                if (waypoint) DrawEdgeWaypoint(list, at, angle, fill, 0.8F * scale);
-                else DrawEdgeArrow(list, at, angle, fill, 0.8F * scale);
+                if (waypoint) DrawEdgeWaypoint(list, at, angle, fill, 0.8F * icon);
+                else DrawEdgeArrow(list, at, angle, fill, 0.8F * icon);
                 const auto inner = static_cast<float>(projection.radius);
                 if (preferences->arrowQuestNames && !name.empty())
-                    DrawEdgeArrowLabel(list, at, name, fill, 0.8F * scale, {center.x - inner, center.y - inner}, {center.x + inner, center.y + inner});
+                    DrawEdgeArrowLabel(list, at, name, fill, 0.8F * std::max(scale, icon), {center.x - inner, center.y - inner}, {center.x + inner, center.y + inner});
             };
-            for (const auto& marker : state.markers) {
-                if (!view::IsShown(marker, visibility)) continue;
-                if (marker.kind == view::MarkerKind::Quest && marker.tracked) {
+            const auto draw = [&](const view::Marker& marker) {
+                if (!view::IsShown(marker, visibility)) return;
+                if (marker.kind == view::MarkerKind::Quest) {
+                    if (!marker.tracked) return;
                     const auto point = projection.Screen(marker.px, marker.py);
-                    if (!mini::Contains(point, projection.radius, shape, 12 * scale)) {
+                    if (!mini::Contains(point, projection.radius, shape, 12 * icon)) {
                         arrow(point, ObjectiveArrowInk(model.preferences->colorblindPalette), false, marker.name);
-                        continue;
+                        return;
                     }
                 }
                 auto point = mini::Point{marker.px, marker.py};
+                // Companions stay: they follow the player and seldom fight alone.
+                if (hud && marker.kind == view::MarkerKind::Actor && !marker.companion && !marker.dead &&
+                    ((preferences->minimapSightOnly && !marker.seen) || (preferences->minimapEnemiesInCombat && marker.hostile && !player.combat)))
+                    return;
                 if (marker.kind == view::MarkerKind::Actor) {
                     auto [it, inserted] = state.minimapActors.try_emplace(marker.id, point);
                     it->second.x = std::lerp(it->second.x, point.x, ease);
@@ -342,21 +388,31 @@ namespace fo76mm::ui {
                     point = it->second;
                 }
                 point = projection.Screen(point.x, point.y);
-                if (!mini::Contains(point, projection.radius, shape, 12 * scale)) continue;
-                Marker(client, list, marker, {center.x + static_cast<float>(point.x), center.y + static_cast<float>(point.y)}, 22 * scale, visibility, palette);
-            }
+                if (!mini::Contains(point, projection.radius, shape, 12 * icon)) return;
+                Marker(client, list, marker, {center.x + static_cast<float>(point.x), center.y + static_cast<float>(point.y)}, 22 * icon, visibility, palette, chosen);
+            };
+            for (const auto* markers : {&state.localMarkers.places, &state.localMarkers.actors, &state.localMarkers.pins})
+                std::ranges::for_each(*markers, draw);
             if (model.waypoint->show) {
                 const auto point = projection.Screen(model.waypoint->px, model.waypoint->py);
-                if (mini::Contains(point, projection.radius, shape, 10 * scale))
-                    DrawBuiltinIcon(list, "b21_Pin_note", {center.x + static_cast<float>(point.x), center.y + static_cast<float>(point.y)}, 20 * scale);
+                if (mini::Contains(point, projection.radius, shape, 10 * icon))
+                    DrawBuiltinIcon(list, "b21_Pin_note", {center.x + static_cast<float>(point.x), center.y + static_cast<float>(point.y)}, 20 * icon);
                 else arrow(point, Color(palette.pip.bright), true);
             }
             list->AddPolyline(outline.data(), static_cast<int>(outline.size()), mini::BorderColor(border, accent), ImDrawFlags_Closed, 2 * scale);
-            DrawPlayerIcon(list, center, 0, palette.pip, scale);
-            const double northAngle = -smooth.deg * std::numbers::pi / 180.0;
+            DrawPlayerIcon(list, center, northUp ? smooth.deg : 0, palette.pip, icon);
+            const double northAngle = -heading * std::numbers::pi / 180.0;
             const ImVec2 north{center.x + static_cast<float>(std::sin(northAngle)) * (radius - 14 * scale),
                 center.y - static_cast<float>(std::cos(northAngle)) * (radius - 14 * scale)};
             list->AddText(fo76mm::ui::theme::Fonts().bold, 14 * scale, {north.x - 5 * scale, north.y - 7 * scale}, accent, "N");
+            if (opacity >= 1) return;
+            for (int i = firstVertex; i < list->VtxBuffer.Size; ++i) {
+                // The dark backing under a solid image would double its opacity.
+                const float fade = i < backingEnd ? opacity * (1 - covered) : opacity;
+                auto& color = list->VtxBuffer[i].col;
+                const auto alpha = static_cast<ImU32>(std::lround(fade * static_cast<float>(color >> IM_COL32_A_SHIFT)));
+                color = (color & ~IM_COL32_A_MASK) | alpha << IM_COL32_A_SHIFT;
+            }
         }
     }
 
@@ -367,11 +423,15 @@ namespace fo76mm::ui {
 #ifndef FUSIONMAP_PREVIEW
         if (!fusionui::fo4::hud::Visible() || fusionui::IsOpen(MapClient::Get()) || fusionui::IsOpen(MapClient::Settings())) return;
 #endif
+        fusionui::DrawsHud();
         const mini::Placement layout{frame.width, frame.height, preferences->minimapSize};
         const auto placed = layout.Center({preferences->minimapX, preferences->minimapY});
+        const auto& world = client.Model().world;
+        const bool indoors = world && world->id.starts_with("interior:");
         DrawLocalMap(client, frame, {{static_cast<float>(placed.x), static_cast<float>(placed.y)}, static_cast<float>(layout.size / 2),
-            static_cast<float>(layout.scale), preferences->minimapRange, preferences->minimapShape, preferences->minimapBorder,
-            fo76mm::ui::theme::Ink(), preferences->minimapStyle});
+            static_cast<float>(layout.scale), indoors ? preferences->minimapInteriorRange : preferences->minimapRange, preferences->minimapShape, preferences->minimapBorder,
+            fo76mm::ui::theme::Ink(), preferences->minimapStyle, preferences->minimapNorthUp,
+            static_cast<float>(preferences->minimapOpacity), static_cast<float>(preferences->minimapIconScale), true});
     }
 
     void DrawGlance(MapClient& client, const fusionui::FrameContext& frame) {

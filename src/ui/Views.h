@@ -1,9 +1,11 @@
 #pragma once
 
+#include "fusionui/Settings.h"
 #include "fusionui/FusionUI.h"
 #include "map/view/Markers.h"
 #include "map/view/Palette.h"
 #include "map/view/Search.h"
+#include "map/view/TravelText.h"
 #include "map/view/ViewTransform.h"
 #include "ui/UiState.h"
 
@@ -42,11 +44,12 @@ namespace fo76mm::ui {
 
     view::Viewport ViewportOf(const fusionui::FrameContext& frame);
     void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
-                       const view::Palette& palette);
+                       const view::Palette& palette, float alpha = 1.0F);
     // Pins and activity/quest shapes; other symbols come from the icon atlas.
     bool DrawBuiltinIcon(ImDrawList* list, std::string_view sym, ImVec2 center, float size, float alpha = 1.0F,
                          std::string_view colorblindPalette = "off", bool tracked = true, bool mainQuest = false);
     view::VisibilityContext MakeVisibility(const UiState& s, const MapState& model);
+    view::GameClock MakeClock(const MapState& model);
     void CenterAndPulse(UiState& s, const view::Marker& m, view::Viewport vp);
     std::vector<const view::Marker*> LocationGroup(const UiState& s, const MapState& model, std::string_view mode);
     bool IsFavorite(const UiState& s, const view::Marker& m);
@@ -59,6 +62,7 @@ namespace fo76mm::ui {
         std::string markerId;
         bool discovered = false;
         std::optional<bool> owned;
+        std::optional<double> travelMin;
         const WorldState::Workshop* source = nullptr;  // null for a map marker the game sent no workshop data for
     };
     std::vector<RegionWorkshop> RegionWorkshops(const UiState& s, const MapState& model);
@@ -66,10 +70,15 @@ namespace fo76mm::ui {
     void DrawWorkshopStats(const UiState& s, const MapState& model, const RegionWorkshop& workshop, float px);
     void DrawWorkshopOverview(MapClient& client, const fusionui::FrameContext& frame);
 
+    void ToggleLocations(UiState& s, bool focus);  // focus: the keyboard or a controller opened it
+    void DrawLocations(MapClient& client, const fusionui::FrameContext& frame);
+
     void DrawSearch(MapClient& client, const fusionui::FrameContext& frame);
+    void DrawEnemyLevels(ImDrawList* list, const UiState& s, const MapState& model, view::Viewport vp);
     float CurrentMarkerSize(const UiState& s, view::Viewport vp);
     bool ValidMapPoint(const UiState& s, double px, double py);
 
+    void OpenLocationMenu(UiState& s, const MapState& model, const view::Marker& m, float x, float y, view::Viewport vp);
     void DrawMarkerMenu(MapClient& client, const fusionui::FrameContext& frame);
     bool WaypointAt(const UiState& s, float x, float y, float scale);
     void AddWaypointAt(UiState& s, double px, double py);
@@ -83,6 +92,8 @@ namespace fo76mm::ui {
                        std::string_view category = "note");
     void DrawPins(MapClient& client, const fusionui::FrameContext& frame);
 
+    // "up", "down" or "all" (and back) on the full-screen interior map.
+    void StepFloor(const MapState& model, const char* step);
     void CycleWorld(const UiState& s, const MapState& model, int direction);
     // Grows with the text size; panels sit above it.
     float BottomBarHeight();
@@ -119,10 +130,17 @@ namespace fo76mm::ui {
     void OpenPhotoMode(const UiState& s, const MapState& model);
 
     void DrawReputation(ImDrawList* list, MapClient& client, ImVec2 bottomRight, float scale);
+    // Its height at `scale`; 0 when it will not draw.
+    float ReputationHeight(const MapState& model, float scale);
 
     bool RespawnActive(const MapState& model);
     void CancelRespawn();
     void DrawRespawn(MapClient& client, const fusionui::FrameContext& frame);
+
+    void DrawRoutes(ImDrawList* list, const UiState& s, const MapState& model, const view::Palette& palette, float markerSize);
+    bool DestinationPickActive(const MapState& model);
+    void CancelDestinationPick();
+    void DrawDestinationPick(MapClient& client, const fusionui::FrameContext& frame);
 
     // A modal panel owns input: the map neither pans nor takes shortcuts under it.
     inline bool ModalOpen(const UiState& s) { return !s.missionKind.empty() || s.galleryOpen; }
@@ -134,6 +152,9 @@ namespace fo76mm::ui {
     void ChooseNukeTarget(UiState& s, const MapState& model, double px, double py);
     void BackToNukeAim(UiState& s);
     void DrawNuke(MapClient& client, const fusionui::FrameContext& frame);
+    // The quest's playable Vault Boy movie, once the game has read it; null with none or while it is switched off.
+    std::shared_ptr<const swf::Movie> QuestArtFor(UiState& state, const MapState& model, const std::string& path);
+    void DrawQuestArt(MapClient& client, const std::shared_ptr<const swf::Movie>& movie, float width);
     // `targetId` picks the quest target, `anchor` places the card beside a list row or marker.
     void OpenActivity(UiState& s, const MapState& model, const std::string& id, const std::string& targetId,
                       std::optional<UiState::ActivityAnchor> anchor, view::Viewport vp);
@@ -149,6 +170,10 @@ namespace fo76mm::ui {
 
     void DrawOptions(MapClient& client, const fusionui::FrameContext& frame);
     void DrawMapSettings(MapClient& client, const fusionui::FrameContext& frame);
+    // The Fusion Map pages in the Fusion Settings sidebar.
+    void DrawMapSettingsNavigation(MapClient& client);
     // Fusion Settings' Reset all for the map page: the same reset as Map Options' button, on the page's next frame.
     void RequestSettingsReset();
+    // For the search of Fusion Settings.
+    std::vector<fusionui::SettingsEntry> SettingsIndex();
 }

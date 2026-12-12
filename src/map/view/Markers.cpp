@@ -2,6 +2,7 @@
 #include "ui/UiText.h"
 
 #include "map/view/MarkerIconKey.h"
+#include "map/view/TravelText.h"
 
 #include <algorithm>
 #include <cctype>
@@ -67,7 +68,7 @@ namespace fo76mm::view {
 
     bool NormalLocationVisible(const Marker& m, const VisibilityContext& ctx) {
         if (!ctx.doors && m.sym == "fo4_Door") return false;
-        return !IsActivity(m) && !IsActor(m) && !IsPin(m) &&
+        return !IsActivity(m) && !IsActor(m) && !IsPin(m) && m.id != PowerArmorId &&
                (ctx.showAll || (!m.disabled && StateOf(m, ctx) >= 1)) && MatchesLocationFilter(m, ctx.locationCategories);
     }
 
@@ -81,10 +82,10 @@ namespace fo76mm::view {
                    (!f.legendaryOnly || m.stars > 0) &&
                    (!f.detectedOnly || m.detected);
         }
-        if (IsPin(m)) return !ctx.nukeTargeting;
+        if (IsPin(m) || m.id == PowerArmorId) return !ctx.nukeTargeting;
         if (m.kind == MarkerKind::Cluster) return ctx.layers.locations;
         if (m.kind == MarkerKind::Event) return ctx.layers.events;
-        if (m.kind == MarkerKind::Quest) return ctx.layers.quests;
+        if (m.kind == MarkerKind::Quest) return ctx.layers.quests && (m.tracked || ctx.untrackedQuests);
         return ctx.layers.locations && NormalLocationVisible(m, ctx);
     }
 
@@ -165,15 +166,12 @@ namespace fo76mm::view {
         return text;
     }
 
-    std::string TipText(const Marker& m, const VisibilityContext& ctx) {
+    std::string TipText(const Marker& m, const VisibilityContext& ctx, const GameClock& clock) {
         if (IsPin(m)) return m.name + "\n" + i18n::Format("{} pin", PinCategoryName(m.pinCategory));
         if (!m.destination.empty()) return m.name + "\n" + i18n::Format("Entrance to {}", m.destination);
         if (IsActor(m)) return m.name + "\n" + ActorDetails(m);
-        if (!HasDiscoveredTravel(m, ctx) || !m.travelMin || !std::isfinite(*m.travelMin)) return m.name;
-        const auto total = static_cast<long long>(std::max(0.0, std::round(*m.travelMin)));
-        const auto hours = total / 60;
-        const auto minutes = total % 60;
-        return m.name + "\n" + i18n::Text("TRAVEL TIME:") + " " + (hours ? std::to_string(hours) + "h " : "") + std::to_string(minutes) + "m";
+        const auto travel = TravelText(m, ctx, clock);
+        return travel.empty() ? m.name : m.name + "\n" + i18n::Text("TRAVEL TIME:") + " " + travel;
     }
 
     std::optional<std::size_t> MarkerAt(const std::vector<Marker>& list, const VisibilityContext& ctx, const View& v,
@@ -278,7 +276,7 @@ namespace fo76mm::view {
             Marker cluster;
             cluster.id = "cluster:" + first.id;
             cluster.kind = MarkerKind::Cluster;
-            cluster.name = std::to_string(group.members.size()) + " locations \xC2\xB7 Select to expand";
+            cluster.name = i18n::Format("{} locations \xC2\xB7 Select to expand", group.members.size());
             cluster.px = first.px;
             cluster.py = first.py;
             cluster.members = std::move(group.members);

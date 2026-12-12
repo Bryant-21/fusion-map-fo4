@@ -65,7 +65,7 @@ namespace fo76mm::ui {
             const auto vis = MakeVisibility(s, model);
             std::vector<const view::Marker*> objectives;
             for (const auto& m : s.markers)
-                if (m.kind == view::MarkerKind::Quest && view::IsShown(m, vis)) objectives.push_back(&m);
+                if (m.kind == view::MarkerKind::Quest && m.tracked && view::IsShown(m, vis)) objectives.push_back(&m);
             if (objectives.empty()) {
                 s.objectiveIndex = -1;
                 return;
@@ -110,9 +110,10 @@ namespace fo76mm::ui {
                 ImGui::PushFont(fonts.bold, Text(26));
                 // A controller shows LT / RT instead of the chevrons, except on the Pip-Boy, which uses LT / RT for
                 // its pages.
-                const bool pad = f.device == fusionui::Device::Gamepad && !pipboy;
-                const auto prevPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly;
-                const auto nextPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly;
+                const bool floors = model.interiorView && model.floors.count > 1;  // the triggers change floor
+                const bool pad = f.device == fusionui::Device::Gamepad && !pipboy && !floors;
+                const auto prevPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly;
+                const auto nextPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly;
                 if (theme::Button(pad ? "##prev" : "\xE2\x80\xB9##prev", arrow, canCycle, prevPad)) CycleWorld(s, model, -1);
                 ImGui::PopFont();
                 ImGui::SameLine();
@@ -157,7 +158,7 @@ namespace fo76mm::ui {
             ImGui::PopStyleVar(3);
             ImGui::PopStyleColor();
 
-            if (!model.nuke->active) {
+            if (!model.nuke->active && !DestinationPickActive(model)) {
                 const float searchWidth = 380 * px, searchHeight = 38 * px;
                 ImGui::SetNextWindowPos({f.width - 40 * px, 28 * px}, ImGuiCond_Always, {1, 0});
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -166,9 +167,9 @@ namespace fo76mm::ui {
                     ImGui::PushFont(fonts.regular, Text(18));
                     ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::PanelFill());
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10 * px, (searchHeight - ImGui::GetTextLineHeight()) / 2});
-                    // The other styles' wider faces ran the text under the box's ★ and WS: the field stops short of
+                    // The other styles' wider faces ran the text under the box's buttons: the field stops short of
                     // them and the box's backing goes on under them.
-                    const float toolsWidth = theme::Fo76() ? 0 : 2 * 25 * px + 14 * px;
+                    const float toolsWidth = theme::Fo76() ? 0 : 3 * 25 * px + 18 * px;
                     if (toolsWidth > 0) {
                         const ImVec2 box = ImGui::GetCursorScreenPos();
                         ImGui::GetWindowDrawList()->AddRectFilled({box.x + searchWidth - toolsWidth, box.y}, {box.x + searchWidth, box.y + searchHeight},
@@ -177,7 +178,7 @@ namespace fo76mm::ui {
                     ImGui::SetNextItemWidth(searchWidth - toolsWidth);
                     // Esc closes the results and keeps the query (ImGui would revert the edit); the back handler does the rest.
                     if (ImGui::GetActiveID() == ImGui::GetID("##search") && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::ClearActiveID();
-                    ImGui::SetNextItemAllowOverlap();  // ★ and WS sit on top of the box and must win the click
+                    ImGui::SetNextItemAllowOverlap();  // the box's buttons sit on top of the box and must win the click
                     const bool enter = ImGui::InputTextWithHint("##search", i18n::Text("Search locations, quests, NPCs\xE2\x80\xA6").c_str(), s.search, sizeof(s.search),
                                                                 ImGuiInputTextFlags_EnterReturnsTrue);
                     const bool hasQuery = std::string_view(s.search).find_first_not_of(" \t") != std::string_view::npos;
@@ -208,7 +209,17 @@ namespace fo76mm::ui {
                     const auto favorites = LocationGroup(s, model, "favorites").size();
                     const auto workshops = LocationGroup(s, model, "workshops").size();
                     const ImVec2 back = ImGui::GetCursorScreenPos();
-                    ImGui::SetCursorScreenPos({boxMax.x - 2 * tool.x - 10 * px, boxMax.y - searchHeight + 7 * px});
+                    ImGui::SetCursorScreenPos({boxMax.x - 3 * tool.x - 14 * px, boxMax.y - searchHeight + 7 * px});
+                    if (theme::Button("##locations", tool)) ToggleLocations(s, f.device == fusionui::Device::Gamepad);
+                    ImGui::SetItemTooltip("%s", i18n::Text("Location list").c_str());
+                    {
+                        const ImVec2 at = ImGui::GetItemRectMin();
+                        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive() || fusionui::kit::ItemNavFocused();
+                        for (const float y : {7.0F, 12.0F, 17.0F})
+                            ImGui::GetWindowDrawList()->AddRectFilled({at.x + 5 * px, at.y + (y - 1) * px}, {at.x + 20 * px, at.y + (y + 1) * px},
+                                                                      hot ? theme::OnPlate() : theme::Ink());
+                    }
+                    ImGui::SameLine(0, 4 * px);
                     if (theme::Button("\xE2\x98\x85##favorites", tool, favorites > 0)) CycleLocationGroup(s, model, "favorites", vp);
                     ImGui::SameLine(0, 4 * px);
                     if (theme::Button((i18n::Text("WS") + "##workshops").c_str(), tool, workshops > 0)) CycleLocationGroup(s, model, "workshops", vp);
@@ -238,14 +249,14 @@ namespace fo76mm::ui {
             if (!status.hasCalendar || status.month < 0 || status.month >= 12) return;
             static constexpr std::array<const char*, 12> kMonths{"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                                                                  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-            const auto date = std::format("{} {}, {} \xC2\xB7 {:02}:{:02}", i18n::Text(kMonths[static_cast<std::size_t>(status.month)]),
-                                          status.day, status.year, status.hour, status.minute);
+            const auto date = std::format("{} {}, {} \xC2\xB7 {}", i18n::Text(kMonths[static_cast<std::size_t>(status.month)]),
+                                          status.day, status.year, view::ClockText(status.hour, status.minute, model.preferences->twelveHourClock));
             const auto shown = theme::Caption(date);
             ShadowText(list, theme::Fonts().regular, Text(18), at, theme::Ink(), shown.c_str());
         }
 
         // Returns the top of the block, which the reputation panel sits on.
-        float DrawResources(ImDrawList* list, const MapClient& client, const MapState& model, const fusionui::FrameContext& f) {
+        float DrawResources(ImDrawList* list, const MapClient& client, const MapState& model, const fusionui::FrameContext& f, float reputationHeight) {
             const float px = Px(f);
             const auto& status = *model.status;
             const auto& fonts = theme::Fonts();
@@ -254,11 +265,33 @@ namespace fo76mm::ui {
                 std::string label;
                 std::string value;
                 ImU32 color;
+                float size = 1;  // of the value's text
             };
             std::vector<Row> rows;
+            if (model.preferences->characterInfo) {
+                if (status.level > 0) rows.push_back({"fo4.hud.star", i18n::Text("LEVEL"), Grouped(status.level), theme::Ink()});
+                if (status.health >= 0 && status.maxHealth > 0)
+                    rows.push_back({"fo4.hud.heart", i18n::Text("HEALTH"), Grouped(status.health) + " / " + Grouped(status.maxHealth), theme::Ink()});
+                if (!status.weapon.empty()) {
+                    // The widest row places the column, so a long name shrinks, then is cut.
+                    Row row{"fo4.pipboy.weapon_pistol", i18n::Text("WEAPON"), status.weapon, theme::Ink()};
+                    const float room = 340 * px, full = Text(28);
+                    const auto width = [&] { return fonts.bold->CalcTextSizeA(full, FLT_MAX, 0, row.value.c_str()).x; };
+                    row.size = std::clamp(room / std::max(1.0F, width()), 0.6F, 1.0F);
+                    if (width() * row.size > room + 1) {
+                        std::string name = row.value;
+                        while (!name.empty() && width() * row.size > room + 1) {
+                            while (name.size() > 1 && (name.back() & 0xC0) == 0x80) name.pop_back();
+                            name.pop_back();
+                            row.value = name + "\xE2\x80\xA6";
+                        }
+                    }
+                    rows.push_back(std::move(row));
+                }
+            }
             if (status.weight >= 0 && status.maxWeight >= 0)
                 rows.push_back({"ui_weight", i18n::Text("CARRY WEIGHT"), Grouped(status.weight) + " / " + Grouped(status.maxWeight),
-                                status.weight > status.maxWeight ? kOverburdened : theme::Ink()});
+                                status.weight > status.maxWeight ? theme::WarningInk(kOverburdened) : theme::Ink()});
             if (status.caps >= 0) rows.push_back({"ui_caps", i18n::Text("CAPS"), Grouped(status.caps), theme::Ink()});
             if (status.scrip >= 0) rows.push_back({"ui_scrip", i18n::Text("LEGENDARY SCRIP"), Grouped(status.scrip), theme::Ink()});
             if (model.world && !model.world->id.starts_with("interior:")) {
@@ -273,14 +306,18 @@ namespace fo76mm::ui {
                                     std::format("{} / {}", progress.cleared, progress.clearable), theme::Ink()});
             }
 
-            const float icon = 44 * px, gap = 12 * px, labelSize = Text(13), valueSize = Text(28);
+            // A short screen shrinks the block to stay, with the reputation panel above it, under the header.
+            const float count = static_cast<float>(rows.size());
+            const float block = std::max(44 * px, Text(13) * 1.2F + Text(28) * 1.05F) * count + 12 * px * (count - 1);
+            const float fit = std::clamp((f.height - BottomBarHeight() - 142 * px - (reputationHeight > 0 ? reputationHeight + 16 * px : 0)) / std::max(1.0F, block), 0.4F, 1.0F);
+            const float icon = 44 * px * fit, gap = 12 * px * fit, labelSize = Text(13) * fit, valueSize = Text(28) * fit;
             const float rowHeight = std::max(icon, labelSize * 1.2F + valueSize * 1.05F);
             float y = f.height - BottomBarHeight() - 22 * px - rowHeight * static_cast<float>(rows.size()) - gap * static_cast<float>(rows.size() - 1);
             const float top = rows.empty() ? f.height - BottomBarHeight() - 22 * px : y;
             // One column: the widest row sets where every icon and text block starts.
             float textWidth = 0;
             for (const auto& row : rows) {
-                textWidth = std::max({textWidth, fonts.bold->CalcTextSizeA(valueSize, FLT_MAX, 0, row.value.c_str()).x,
+                textWidth = std::max({textWidth, fonts.bold->CalcTextSizeA(valueSize * row.size, FLT_MAX, 0, row.value.c_str()).x,
                                       fonts.regular->CalcTextSizeA(labelSize, FLT_MAX, 0, theme::Caption(row.label).c_str()).x});
             }
             const float textX = f.width - 40 * px - textWidth;
@@ -290,7 +327,7 @@ namespace fo76mm::ui {
                 fusionui::icons::Draw(list, row.icon, {iconX + icon / 2, y + rowHeight / 2}, icon, tint);
                 const float textTop = y + (rowHeight - labelSize * 1.2F - valueSize * 1.05F) / 2;
                 ShadowText(list, fonts.regular, labelSize, {textX, textTop}, theme::Ink(), theme::Caption(row.label).c_str());
-                ShadowText(list, fonts.bold, valueSize, {textX, textTop + labelSize * 1.2F}, row.color, row.value.c_str());
+                ShadowText(list, fonts.bold, valueSize * row.size, {textX, textTop + labelSize * 1.2F + valueSize * (1 - row.size) / 2}, row.color, row.value.c_str());
                 y += rowHeight + gap;
             }
             return top;
@@ -349,13 +386,14 @@ namespace fo76mm::ui {
                 ImGui::PushFont(fonts.regular, Text(18) * fit);
                 const ImVec2 size{0, height - 2 * padY};
                 const bool nuke = model.nuke->active, frozen = nuke && s.nukeCandidate.has_value();
+                const bool picking = DestinationPickActive(model);
                 const auto focusFirst = [&s] {
                     if (!s.focusBottomBar) return;
                     ImGui::FocusItem();
                     ImGui::SetNavCursorVisible(true);
                     s.focusBottomBar = false;
                 };
-                if (!nuke) {
+                if (!nuke && !picking) {
                     const bool appalachia = s.world->worldspace == "Appalachia";
                     const auto eventCount = std::count_if(model.activities->entries.begin(), model.activities->entries.end(),
                                                           [](const ActivityEntry& e) { return e.base.kind == "event"; });
@@ -371,6 +409,16 @@ namespace fo76mm::ui {
                     ImGui::SameLine();
                     if (model.interiorAvailable) {
                         if (theme::Button((model.interiorView ? i18n::Text("World Map") : i18n::Text("Interior Map")).c_str(), size)) Native("fullScreenMapToggleInterior");
+                        ImGui::SameLine();
+                    }
+                    if (model.interiorView && model.floors.count > 1) {
+                        const auto& [count, shown] = model.floors;
+                        if (theme::Button("\xE2\x86\x93##floorDown", {0, size.y}, shown != 0, FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly)) StepFloor(model, "down");
+                        ImGui::SameLine();
+                        const auto label = (shown < 0 ? i18n::Text("All floors") : i18n::Format("Floor {} of {}", shown + 1, count)) + "###floors";
+                        if (theme::Button(label.c_str(), size)) StepFloor(model, "all");
+                        ImGui::SameLine();
+                        if (theme::Button("\xE2\x86\x91##floorUp", {0, size.y}, shown != count - 1, FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly)) StepFloor(model, "up");
                         ImGui::SameLine();
                     }
                     if (theme::Button(i18n::Text("Workshops").c_str(), size)) ToggleWorkshops(s);
@@ -406,12 +454,12 @@ namespace fo76mm::ui {
                 }
                 if (theme::Button(i18n::Text("Player").c_str(), size, model.player->show && !frozen, FUSIONUI_PAD_Y | fusionui::kit::kPadGlyphOnly))
                     CenterPlayer(s, model, vp);
-                if (nuke) focusFirst();
+                if (nuke || picking) focusFirst();
                 ImGui::SameLine();
-                if (!nuke) {
+                if (!nuke && !picking) {
                     const auto vis = MakeVisibility(s, model);
                     const bool hasObjective = std::any_of(s.markers.begin(), s.markers.end(), [&](const view::Marker& m) {
-                        return m.kind == view::MarkerKind::Quest && view::IsShown(m, vis);
+                        return m.kind == view::MarkerKind::Quest && m.tracked && view::IsShown(m, vis);
                     });
                     if (theme::Button(i18n::Text("Objective").c_str(), size, hasObjective)) CycleObjective(s, model, vp);
                     ImGui::SameLine();
@@ -438,6 +486,10 @@ namespace fo76mm::ui {
                 };
                 if (pipboy) {
                     // DrawPipboyHints replaces these prompts.
+                } else if (picking) {
+                    const auto place = i18n::Text("Place destination"), cancel = i18n::Text("Cancel");
+                    const std::array prompts{P{FUSIONUI_PAD_A, "Click", place.c_str()}, P{FUSIONUI_PAD_B, "Esc", cancel.c_str()}};
+                    fusionui::kit::PromptBar(prompts, device, anchor);
                 } else if (nuke) {
                     const bool chosen = s.nukeCandidate.has_value();
                     const auto primary = chosen ? i18n::Text("Confirm target") : i18n::Text("Select target");
@@ -503,6 +555,10 @@ namespace fo76mm::ui {
 
     float BottomBarHeight() { return Text(66); }
 
+    void StepFloor(const MapState& model, const char* step) {
+        if (model.interiorView && model.floors.count > 1) Native("fullScreenMapFloor", step);
+    }
+
     void CycleWorld(const UiState& s, const MapState&, int direction) {
         if (s.nukeCandidate || s.world->availableMaps.size() < 2) return;
         Native("fullScreenMapCycleWorld", nlohmann::json{{"direction", direction}, {"world", s.world->id}}.dump());
@@ -546,8 +602,12 @@ namespace fo76mm::ui {
         ImGui::Begin("##canvas");
         // The Pip-Boy shows the date, carry weight and caps around its own map.
         if (!pipboy) DrawDate(ImGui::GetWindowDrawList(), model, statusAnchor);
-        const float resourcesTop = pipboy ? frame.height - BottomBarHeight() : DrawResources(ImGui::GetWindowDrawList(), client, model, frame);
-        DrawReputation(ImGui::GetWindowDrawList(), client, {frame.width - 40 * Px(frame), resourcesTop - 16 * Px(frame)}, frame.height / 1080.0F);
+        const float reputationScale = frame.height / 1080.0F * s.interfaceScale;
+        // The location list covers that corner, and its panel is see-through.
+        const float resourcesTop = pipboy || s.locationList ? frame.height - BottomBarHeight() :
+            DrawResources(ImGui::GetWindowDrawList(), client, model, frame, ReputationHeight(model, reputationScale));
+        if (!s.locationList)
+            DrawReputation(ImGui::GetWindowDrawList(), client, {frame.width - 40 * Px(frame), resourcesTop - 16 * Px(frame)}, reputationScale);
         ImGui::End();
         DrawFooter(s, model, frame, pipboy);
     }

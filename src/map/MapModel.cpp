@@ -56,7 +56,9 @@ namespace fo76mm {
             m.ft = Bool(j, "ft", true);
             m.disabled = Bool(j, "disabled", false);
             if (const auto it = j.find("travel_min"); it != j.end() && it->is_number()) m.travelMin = it->get<double>();
+            if (const auto it = j.find("distance"); it != j.end() && it->is_number()) m.distance = it->get<double>();
             m.interior = Str(j, "interior");
+            m.town = Str(j, "town");
             m.favoriteKey = Str(j, "favorite_key");
             m.destination = Str(j, "destination");
             m.activity = Str(j, "activity");
@@ -64,11 +66,16 @@ namespace fo76mm {
             m.mainQuest = Bool(j, "mainQuest", false);
             m.hostile = Bool(j, "hostile", false);
             m.companion = Bool(j, "companion", false);
+            m.pet = Bool(j, "pet", false);
             m.vendor = Bool(j, "vendor", false);
             m.detected = Bool(j, "detected", false);
+            m.seen = Bool(j, "seen", true);
+            m.deg = Num(j, "deg", 0);
             m.dead = Bool(j, "dead", false);
             m.level = static_cast<int>(Num(j, "level", 0));
+            m.enemyLevel = static_cast<int>(Num(j, "enemy_level", 0));
             m.stars = static_cast<int>(Num(j, "stars", 0));
+            m.floor = static_cast<int>(Num(j, "floor", -1));
             m.locationCategory = Str(j, "category");
             m.locationCategory = view::ClassifyLocation(m);
             return m;
@@ -130,6 +137,9 @@ namespace fo76mm {
             e.base.px = Num(j, "px", 0);
             e.base.py = Num(j, "py", 0);
             e.stage = static_cast<int>(Num(j, "stage", 0));
+            e.art = Str(j, "art");
+            e.category = Str(j, "category", "side");
+            e.recent = static_cast<int>(Num(j, "recent", -1));
             for (const auto& o : Arr(j, "objectives")) {
                 if (!o.is_object()) continue;
                 const auto state = Str(o, "state");
@@ -191,13 +201,13 @@ namespace fo76mm {
             return summary;
         }
 
-        std::shared_ptr<ActivitiesState> ParseActivities(const json& j) {
-            auto a = std::make_shared<ActivitiesState>();
-            a->world = Str(j, "world");
-            for (const auto& e : Arr(j, "entries"))
-                if (e.is_object()) a->entries.push_back(ParseActivityEntry(e));
-            for (const auto& m : Arr(j, "markers"))
-                if (m.is_object()) a->markers.push_back(ParseActivityMarker(m));
+        void ApplyIconColors(const PreferencesState& p) {
+            view::SetIconColors({view::ParseColor(p.iconEnemyColor), view::ParseColor(p.iconFriendlyColor),
+                view::ParseColor(p.iconCompanionColor), view::ParseColor(p.iconQuestColor), view::ParseColor(p.iconPlayerColor)});
+        }
+
+        std::shared_ptr<std::vector<view::Marker>> ParseActors(const json& j) {
+            auto actors = std::make_shared<std::vector<view::Marker>>();
             for (const auto& m : Arr(j, "actors")) {
                 if (!m.is_object() || Str(m, "name").empty()) continue;
                 auto actor = ParseMarker(m);
@@ -205,8 +215,18 @@ namespace fo76mm {
                 actor.ft = false;
                 actor.stars = std::clamp(actor.stars, 0, 5);
                 actor.level = std::max(0, actor.level);
-                a->actors.push_back(std::move(actor));
+                actors->push_back(std::move(actor));
             }
+            return actors;
+        }
+
+        std::shared_ptr<ActivitiesState> ParseActivities(const json& j) {
+            auto a = std::make_shared<ActivitiesState>();
+            a->world = Str(j, "world");
+            for (const auto& e : Arr(j, "entries"))
+                if (e.is_object()) a->entries.push_back(ParseActivityEntry(e));
+            for (const auto& m : Arr(j, "markers"))
+                if (m.is_object()) a->markers.push_back(ParseActivityMarker(m));
             for (const auto& s : Arr(j, "workshops"))
                 if (s.is_object()) a->workshops.push_back(ParseWorkshop(s));
             for (const auto& area : Arr(j, "areas")) {
@@ -312,6 +332,7 @@ namespace fo76mm {
             w->markerDefaultScale = Num(j, "marker_default_scale", 0.75);
             w->markerColorize = Bool(j, "marker_colorize", false);
             w->markerColor = Str(j, "marker_color");
+            w->markerColorSet = Str(j, "marker_color_set");
             w->markerDefaultColor = Str(j, "marker_default_color");
             w->hasBaked = Bool(j, "has_baked", false);
             w->playerWorld = Bool(j, "player_world", true);
@@ -418,17 +439,44 @@ namespace fo76mm {
             p->glanceStyle = normalized["glanceStyle"];
             p->minimapBorder = normalized["minimapBorder"];
             p->interiorDoors = normalized["interiorDoors"];
+            p->outdoorDoors = normalized["outdoorDoors"];
+            p->outdoorDoorRange = normalized["outdoorDoorRange"];
             p->townNames = normalized["townNames"];
+            p->untrackedQuests = normalized["untrackedQuests"];
+            p->enemyLevels = normalized["enemyLevels"];
+            p->characterInfo = normalized["characterInfo"];
             p->minimapX = normalized["minimapX"];
             p->minimapY = normalized["minimapY"];
             p->minimapSize = normalized["minimapSize"];
             p->minimapRange = normalized["minimapRange"];
+            p->minimapInteriorRange = normalized["minimapInteriorRange"];
+            p->minimapNorthUp = normalized["minimapNorthUp"];
+            p->minimapOpacity = normalized["minimapOpacity"];
+            p->minimapIconScale = normalized["minimapIconScale"];
+            p->minimapEnemyShape = normalized["minimapEnemyShape"];
+            p->minimapFriendlyShape = normalized["minimapFriendlyShape"];
+            p->minimapCompanionShape = normalized["minimapCompanionShape"];
+            p->minimapQuestEdge = normalized["minimapQuestEdge"];
+            p->minimapSightOnly = normalized["minimapSightOnly"];
+            p->minimapEnemiesInCombat = normalized["minimapEnemiesInCombat"];
+            p->iconEnemyColor = normalized["iconEnemyColor"];
+            p->iconFriendlyColor = normalized["iconFriendlyColor"];
+            p->iconCompanionColor = normalized["iconCompanionColor"];
+            p->iconQuestColor = normalized["iconQuestColor"];
+            p->iconPlayerColor = normalized["iconPlayerColor"];
+            p->interfaceScale = normalized["interfaceScale"];
             p->uiColor = normalized["uiColor"];
             p->workshopMode = normalized["workshopMode"];
+            p->questTab = normalized["questTab"];
+            p->questSort = normalized["questSort"];
+            p->questArt = normalized["questArt"];
             p->mOpens = normalized["mOpens"];
             p->glanceRange = normalized["glanceRange"];
             p->glanceRealistic = normalized["glanceRealistic"];
+            p->glanceHold = normalized["glanceHold"];
+            p->realisticSize = normalized["realisticSize"];
             p->pauseGame = normalized["pauseGame"];
+            p->twelveHourClock = normalized["twelveHourClock"];
             p->fogOfWar = normalized["fogOfWar"];
             p->recordTrail = normalized["recordTrail"];
             p->showTrail = normalized["showTrail"];
@@ -451,11 +499,16 @@ namespace fo76mm {
                 s->day = static_cast<int>(Num(*c, "day", 0));
                 s->hour = static_cast<int>(Num(*c, "hour", 0));
                 s->minute = static_cast<int>(Num(*c, "minute", 0));
+                s->clock = Num(*c, "clock", s->hour * 60 + s->minute);
             }
             s->caps = Num(j, "caps", -1);
             s->scrip = Num(j, "scrip", -1);
             s->weight = Num(j, "currentWeight", -1);
             s->maxWeight = Num(j, "maxWeight", -1);
+            s->level = Num(j, "level", -1);
+            s->health = Num(j, "health", -1);
+            s->maxHealth = Num(j, "maxHealth", -1);
+            s->weapon = Str(j, "weapon");
             return s;
         }
 
@@ -495,6 +548,8 @@ namespace fo76mm {
         player = local.player;
         waypoint = local.waypoint;
         activities = local.activities;
+        actors = local.actors;
+        floors = local.floors;
         pins = local.pins;
         discovery = local.discovery;
         trail = local.trail;
@@ -580,6 +635,8 @@ namespace fo76mm {
                 state_.trail = std::make_shared<TrailState>();
                 state_.fog = std::make_shared<FogState>();
                 state_.infestations = std::make_shared<InfestationsState>();
+                state_.liveMarkers = std::make_shared<LiveMarkersState>();
+                state_.destinationPick = std::make_shared<DestinationPickState>();
                 state_.travelQuote.reset();
             }
             return;
@@ -614,6 +671,7 @@ namespace fo76mm {
             state_.config = ParseConfig(j);
         } else if (name == "setMapPreferences") {
             state_.preferences = ParsePreferences(j);
+            ApplyIconColors(*state_.preferences);
         } else if (name == "setExplorationFog") {
             if (!state_.world || Str(j, "world") != state_.world->id) return;
             auto fog = std::make_shared<FogState>();
@@ -662,7 +720,7 @@ namespace fo76mm {
             state_.pins = std::move(pins);
         } else if (name == "setPlayer") {
             state_.player = std::make_shared<PlayerState>(
-                PlayerState{Num(j, "px", 0), Num(j, "py", 0), Num(j, "deg", 0), Bool(j, "show", false)});
+                PlayerState{Num(j, "px", 0), Num(j, "py", 0), Num(j, "deg", 0), Bool(j, "show", false), Bool(j, "combat", false)});
         } else if (name == "setWaypoint") {
             const bool show = !(j.contains("show") && j["show"] == false) && j.contains("px") && j["px"].is_number();
             state_.waypoint = std::make_shared<WaypointState>(WaypointState{show, Num(j, "px", 0), Num(j, "py", 0)});
@@ -675,11 +733,11 @@ namespace fo76mm {
             state_.travelQuote = ParseTravelQuote(j);
         } else if (name == "setTravelPreview") {
             state_.travelPreview = ParseTravelQuote(j);
+        } else if (name == "setFloors") {
+            state_.floors = {static_cast<int>(Num(j, "count", 1)), static_cast<int>(Num(j, "shown", -1))};
         } else if (name == "setHudActors") {
             if (!state_.world || Str(j, "world") != state_.world->id) return;
-            auto activities = std::make_shared<ActivitiesState>(*state_.activities);
-            activities->actors = std::move(ParseActivities(j)->actors);
-            state_.activities = std::move(activities);
+            state_.actors = ParseActors(j);
         } else if (name == "setActivities") {
             if (!state_.world || Str(j, "world") != state_.world->id || !j.contains("entries") || !j["entries"].is_array() ||
                 !j.contains("markers") || !j["markers"].is_array())
@@ -687,6 +745,8 @@ namespace fo76mm {
             auto activities = ParseActivities(j);
             activities->sequence = ++sequence_;
             state_.activities = std::move(activities);
+            // The HUD map's quest refresh carries no NPCs; setHudActors owns them there.
+            if (j.contains("actors")) state_.actors = ParseActors(j);
         } else if (name == "setPhotoGalleryAvailability") {
             auto photos = std::make_shared<PhotoGalleryState>(*state_.photos);
             photos->known = true;
@@ -727,6 +787,23 @@ namespace fo76mm {
                 infestations->fogs.push_back(std::move(fog));
             }
             state_.infestations = std::move(infestations);
+        } else if (name == "setLiveMarkers") {
+            auto live = std::make_shared<LiveMarkersState>();
+            live->world = Str(j, "world");
+            for (const auto& m : Arr(j, "markers"))
+                if (m.is_object()) live->markers.push_back(ParseMarker(m));
+            for (const auto& r : Arr(j, "routes")) {
+                if (!r.is_object()) continue;
+                const auto ax = OptNum(r, "ax"), ay = OptNum(r, "ay"), bx = OptNum(r, "bx"), by = OptNum(r, "by");
+                if (ax && ay && bx && by) live->routes.push_back({*ax, *ay, *bx, *by});
+            }
+            state_.liveMarkers = std::move(live);
+        } else if (name == "setDestinationPick") {
+            const auto sequence = static_cast<std::uint32_t>(Num(j, "sequence", 0));
+            if (Bool(j, "active", false))
+                state_.destinationPick = std::make_shared<DestinationPickState>(DestinationPickState{true, sequence, Str(j, "title"), Str(j, "label")});
+            else if (state_.destinationPick->active && sequence == state_.destinationPick->sequence)
+                state_.destinationPick = std::make_shared<DestinationPickState>();
         } else if (name == "B21TalesReputation") {
             state_.reputation = ParseReputation(j);
         } else if (name == "B21RespawnOpen") {
@@ -754,11 +831,34 @@ namespace fo76mm {
     void MapModel::SetPreferences(PreferencesState preferences) {
         std::scoped_lock lock(mutex_);
         state_.preferences = std::make_shared<PreferencesState>(std::move(preferences));
+        ApplyIconColors(*state_.preferences);
     }
 
     void MapModel::SetFog(FogState fog) {
         std::scoped_lock lock(mutex_);
         if (state_.world && fog.world == state_.world->id) state_.fog = std::make_shared<FogState>(std::move(fog));
+    }
+
+    void MapModel::SetEnemyLevels(EnemyLevelsState levels) {
+        std::scoped_lock lock(mutex_);
+        state_.enemyLevels = std::make_shared<EnemyLevelsState>(std::move(levels));
+    }
+
+    void MapModel::SetPlayer(PlayerState player) {
+        for (double* value : {&player.px, &player.py, &player.deg})
+            if (!std::isfinite(*value)) *value = 0;
+        std::scoped_lock lock(mutex_);
+        if (*state_.player != player) state_.player = std::make_shared<PlayerState>(player);
+    }
+
+    void MapModel::SetQuestArt(QuestArt art) {
+        std::scoped_lock lock(mutex_);
+        state_.questArt = std::make_shared<QuestArt>(std::move(art));
+    }
+
+    bool MapModel::HasWorld() {
+        std::scoped_lock lock(mutex_);
+        return state_.world != nullptr;
     }
 
     MapState MapModel::Snapshot() {

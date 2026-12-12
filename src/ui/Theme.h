@@ -36,20 +36,28 @@ namespace fo76mm::ui::theme {
     // Text on a selection (Plate): dark on the fo4 and fo76 styles' solid fills, the ink on the other styles' outlined ones.
     inline ImU32 OnPlate() {
         const auto look = Look();
-        return look == Family::Fallout76 ? DarkOnGold : style::SolidHighlight(look) ? IM_COL32_BLACK : Ink();
+        return style::SolidHighlight(look) ? fusionui::uicolors::OnHighlight(look == Family::Fallout76 ? DarkOnGold : IM_COL32_BLACK) : Ink();
     }
 
     // fusionui::styles::frames::Panel's glass, in screen pixels.
     inline ImU32 PanelFill() {
         namespace modern = fusionui::modern::theme;
         switch (Look()) {
-        case Family::Fallout76: return Panel;
+        case Family::Fallout76: return modern::SchemeFill(Panel);
         case Family::Fallout4: return modern::Backdrop(fusionui::core::framebacking::Fo4Shade(fusionui::common::HudColor()));
         case Family::Skyrim: return modern::Backdrop(IM_COL32(0, 0, 0, 190));
         case Family::Starfield: return modern::Backdrop(IM_COL32(16, 27, 39, 225));
         default: return modern::Backdrop(IM_COL32(13, 13, 13, 170));
         }
     }
+    // A fill of the map's own, under the Custom scheme's background; `hot` sets a hovered one apart from the rest.
+    inline ImU32 Fill(ImU32 fill, bool hot = false) {
+        const ImU32 picked = fusionui::modern::theme::SchemeFill(fill);
+        if (picked == fill || !hot) return picked;
+        const auto lift = [&](int shift) { return static_cast<ImU32>(static_cast<float>(picked >> shift & 0xFF) * 0.85F + 255 * 0.15F) << shift; };
+        return lift(IM_COL32_R_SHIFT) | lift(IM_COL32_G_SHIFT) | lift(IM_COL32_B_SHIFT) | (picked & IM_COL32_A_MASK);
+    }
+    inline ImU32 WarningInk(ImU32 ink) { return fusionui::uicolors::Color(fusionui::uicolors::Role::Warning, ink); }
     // A framed window's background: FO3 / FNV leave it clear and Frame() lays the soft backing inside the brackets.
     inline ImU32 WindowFill() { return Look() == Family::NewVegas ? IM_COL32(0, 0, 0, 0) : PanelFill(); }
 
@@ -143,7 +151,7 @@ namespace fo76mm::ui::theme {
     // FusionHUD's menuparts::Highlight in screen pixels.
     inline void Plate(ImDrawList* list, ImVec2 min, ImVec2 max) {
         const float px = fusionui::kit::UiScale();
-        const ImU32 ink = Gold();
+        const ImU32 ink = fusionui::uicolors::Color(fusionui::uicolors::Role::Highlight, Gold());
         const auto faded = [&](float alpha) { return (ink & ~IM_COL32_A_MASK) | static_cast<ImU32>(alpha * 255) << IM_COL32_A_SHIFT; };
         switch (Look()) {
         case Family::Fallout76: Fo76Plate(list, min, max); break;
@@ -171,7 +179,7 @@ namespace fo76mm::ui::theme {
 
     // A hovered list row: the fo76 style's grey row, the style's selection elsewhere. RowInk is the row's text on it.
     inline void RowHover(ImDrawList* list, ImVec2 min, ImVec2 max) {
-        if (Fo76()) list->AddRectFilled(min, max, IM_COL32(0x56, 0x61, 0x67, 0xFF));
+        if (Fo76()) list->AddRectFilled(min, max, Fill(IM_COL32(0x56, 0x61, 0x67, 0xFF), true));
         else Plate(list, min, max);
     }
     inline ImU32 RowInk(bool hot, ImU32 ink) { return hot && !Fo76() ? OnPlate() : ink; }

@@ -78,6 +78,8 @@ namespace fo76mm::maptf {
         };
         if (is("DLC03\\Interface\\Map\\MapFarHarbor.dds")) return {0.00920067, 0.02515624, 0.03374173, 0.00958931};
         if (is("DLC04\\Interface\\Map\\NukaWorldMap.DDS")) return {-0.045, 0.0005, -0.095, -0.155};
+        // The Pip-Boy's own placement is up to 15 px off the Commonwealth painting; these fit its roads to the terrain's.
+        if (is(R"(Interface\Pip-Boy\WorldMap_d.dds)")) return {68.6 / 2048.0, 70.5 / 2048.0, 68.7 / 2048.0, 69.7 / 2048.0};
         return {55.0 / 2048.0, 55.0 / 2048.0, 58.0 / 2048.0, 58.0 / 2048.0};
     }
 

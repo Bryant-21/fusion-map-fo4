@@ -6,6 +6,7 @@
 #include "fusionui/Kit.h"
 #include "ui/Theme.h"
 #include "map/MarkerList.h"
+#include "map/view/QuestList.h"
 #include "ui/MapClient.h"
 #include "ui/NativeDispatch.h"
 #include "ui/Panels.h"
@@ -120,12 +121,18 @@ namespace fo76mm::ui {
             fusionui::icons::Draw(list, sym, center, size, {col(p.shadow), col(p.dim), col(p.mid), col(p.bright)});
         }
 
-        std::string StatusText(const UiState& s, const Item& item) {
+        std::string StatusText(const UiState& s, const MapState& model, const Item& item) {
             const auto& e = *item.base;
             std::string status = item.workshop ? (!item.workshop->owned ? i18n::Text("In this region") : *item.workshop->owned ? i18n::Text("Owned") : i18n::Text("Not owned"))
                                : e.kind == "event" ? i18n::Text("In progress")
                                : e.tracked         ? i18n::Text("Tracked")
                                                    : i18n::Text("Not tracked");
+            if (item.workshop && item.workshop->travelMin) {
+                const auto minutes = *item.workshop->travelMin;
+                status += " \xC2\xB7 " + view::DurationText(minutes);
+                if (const auto arrival = view::ArrivalText(MakeClock(model), minutes); !arrival.empty())
+                    status += " \xC2\xB7 " + i18n::Format("Arrive {}", arrival);
+            }
             if (!(e.hasPoint && ValidMapPoint(s, e.px, e.py))) status += i18n::Text(" \xC2\xB7 No target on this map");
             return status;
         }
@@ -221,6 +228,21 @@ namespace fo76mm::ui {
             return pressed;
         }
 
+        std::string QuestTabText(std::string_view tab) {
+            return tab == "main" ? i18n::Text("Main") : tab == "side" ? i18n::Text("Side") : tab == "misc" ? i18n::Text("Misc") : i18n::Text("All");
+        }
+
+        std::string QuestSortText(std::string_view sort) {
+            return sort == "nearest" ? i18n::Text("Sort: Nearest") : sort == "name" ? i18n::Text("Sort: A-Z")
+                 : sort == "recent"  ? i18n::Text("Sort: Recent")  : i18n::Text("Sort: Tracked");
+        }
+
+        // Keeps a button of natural width on the last one's line while it fits.
+        void FlowButton(const std::string& label, float gap) {
+            const float width = ImGui::CalcTextSize(theme::Caption(label.c_str()).c_str(), nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2;
+            if (ImGui::GetItemRectMax().x + gap + width <= ImGui::GetCurrentWindow()->WorkRect.Max.x) ImGui::SameLine(0, gap);
+        }
+
         void DrawPanel(MapClient& client, UiState& s, const MapState& model, const fusionui::FrameContext& f,
                        const std::vector<Item>& items, bool events, bool focus, std::optional<std::string>& hoverId) {
             const float px = Px(f);
@@ -235,11 +257,15 @@ namespace fo76mm::ui {
                 return;
             }
             const std::string heading = events ? i18n::Text("WORLD ACTIVITY") : i18n::Text("QUESTS");
-            panel::Heading((s.activityMode == "workshop" ? i18n::Text("WORKSHOPS") : heading).c_str());
             const bool keyboard = f.device != fusionui::Device::Gamepad;
             const bool compact = keyboard && s.activityCompact;
+            const std::string questTab = model.preferences->questTab;
+            const std::string questSort = s.activityMode == "quest" ? model.preferences->questSort : "tracked";
+            panel::Heading((s.activityMode == "workshop" ? i18n::Text("WORKSHOPS") : heading).c_str());
             if (keyboard && ExpandPrompt(compact, px)) s.activityCompact = !s.activityCompact;
 
+            // The compact list hides its tabs.
+            if (compact && s.activityMode == "quest" && questTab != "all") panel::Note(QuestTabText(questTab).c_str());
             ImGui::Dummy({0, 12 * px});
             if (!compact) {
                 std::vector<std::pair<const char*, const char*>> tabs;
@@ -262,9 +288,22 @@ namespace fo76mm::ui {
                 panel::CardRule(px);
 
                 if (s.activityMode == "quest") {
+                    auto prefs = *model.preferences;
+                    for (const auto tab : view::quests::Tabs) {
+                        const auto label = QuestTabText(tab) + "###questTab" + std::string(tab);
+                        if (tab != view::quests::Tabs.front()) FlowButton(label, 8 * px);
+                        if (panel::Button(label.c_str(), prefs.questTab == tab, px)) {
+                            prefs.questTab = tab;
+                            SavePreferences(s, prefs);
+                        }
+                    }
                     if (panel::Button(i18n::Text("Tracked only").c_str(), s.trackedOnly, px)) s.trackedOnly = !s.trackedOnly;
-                    ImGui::SameLine(0, 8 * px);
-                    if (panel::Button(((s.sortNearest ? i18n::Text("Sort: Nearest") : i18n::Text("Sort: Tracked")) + "###sort").c_str(), false, px)) s.sortNearest = !s.sortNearest;
+                    const auto sort = QuestSortText(prefs.questSort) + "###sort";
+                    FlowButton(sort, 8 * px);
+                    if (panel::Button(sort.c_str(), false, px)) {
+                        prefs.questSort = view::quests::NextSort(prefs.questSort);
+                        SavePreferences(s, prefs);
+                    }
                     ImGui::Dummy({0, 4 * px});
                 }
             }
@@ -293,15 +332,15 @@ namespace fo76mm::ui {
                 const bool workshop = item.workshop != nullptr;
                 if (s.activityMode == "workshop" ? !workshop : workshop || item.base->kind != s.activityMode) continue;
                 if (s.activityMode == "quest" && s.trackedOnly && !item.base->tracked) continue;
+                if (s.activityMode == "quest" && !view::quests::InTab(questTab, item.detail->category)) continue;
                 rows.push_back(&item);
             }
             std::stable_sort(rows.begin(), rows.end(), [&](const Item* a, const Item* b) {
-                if (s.activityMode == "quest" && s.sortNearest) {
-                    const double da = QuestDistance(model, a->base->id), db = QuestDistance(model, b->base->id);
-                    if (da != db) return da < db;
-                }
-                if (a->base->tracked != b->base->tracked) return a->base->tracked;
-                return a->base->name < b->base->name;
+                const auto row = [&](const Item& item) {
+                    return view::quests::Row{item.base->name, item.base->tracked, questSort == "nearest" ? QuestDistance(model, item.base->id) : 0,
+                                             item.detail ? item.detail->recent : -1};
+                };
+                return view::quests::Before(row(*a), row(*b), questSort);
             });
             constexpr std::size_t kCompactRows = 3;
             std::vector<const OverlaysState::Zone*> zones;
@@ -313,7 +352,8 @@ namespace fo76mm::ui {
                 if (rows.size() > kCompactRows - zones.size()) rows.resize(kCompactRows - zones.size());
             }
 
-            ImGui::SetNextWindowSizeConstraints({0, 0}, {FLT_MAX, std::max(80 * px, f.height - 360 * px)});
+            ImGui::SetNextWindowSizeConstraints({0, 0}, {FLT_MAX, std::max(80 * px, std::min(f.height - 360 * px,
+                toolbarTop - 148 * px - ImGui::GetCursorPosY()))});
             ImGui::BeginChild("##activityList", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
             if (rows.empty() && zones.empty()) {
                 const bool debugAll = model.config->debug && model.config->showAll;
@@ -321,6 +361,7 @@ namespace fo76mm::ui {
                                     : s.activityMode == "workshop" ? (debugAll ? i18n::Text("No settlements, player homes, or workshops in this region.")
                                                                                : i18n::Text("No owned or discovered workshops in this region."))
                                     : s.trackedOnly               ? i18n::Text("No tracked quests.")
+                                    : questTab != "all"           ? i18n::Text("No quests of this type.")
                                                                   : i18n::Text("No current quests.");
                 ImGui::Dummy({0, 22 * px});
                 WrappedText(theme::Fonts().regular, Text(18), theme::Secondary(), empty);
@@ -344,7 +385,7 @@ namespace fo76mm::ui {
             for (const auto* item : rows) {
                 ImGui::PushID(item->base->id.c_str());
                 bool hovered = false;
-                if (ActivityRow(client, IconSymbol(model, *item), item->base->name, StatusText(s, *item), px, hovered))
+                if (ActivityRow(client, IconSymbol(model, *item), item->base->name, StatusText(s, model, *item), px, hovered))
                     OpenActivity(s, model, item->base->id, {}, UiState::ActivityAnchor{true, item->base->id}, ViewportOf(f));
                 if (hovered) hoverId = item->base->id;
                 ImGui::PopID();
@@ -452,6 +493,17 @@ namespace fo76mm::ui {
                 if (CardButton(((expanded ? i18n::Text("Compact view") : i18n::Text("Expand quest info")) + "###expand").c_str(), px)) s.expandedQuest = !s.expandedQuest;
                 ImGui::Dummy({0, 6 * px});
             }
+            const auto art = expanded && item.detail ? QuestArtFor(s, model, item.detail->art) : nullptr;
+            const float cardWidth = ImGui::GetContentRegionAvail().x, artWidth = std::min(280 * px, cardWidth * 0.4F);
+            const bool columns = art && ImGui::BeginTable("##questArt", 2, ImGuiTableFlags_None, {cardWidth, 0});
+            if (columns) {
+                ImGui::TableSetupColumn("text", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("art", ImGuiTableColumnFlags_WidthFixed, artWidth);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(1);
+                DrawQuestArt(client, art, artWidth);
+                ImGui::TableSetColumnIndex(0);
+            }
             if (!e.description.empty()) {
                 WrappedText(fonts.regular, Text(18), theme::Ink(), e.description);
                 ImGui::Dummy({0, 6 * px});
@@ -517,6 +569,7 @@ namespace fo76mm::ui {
                 ImGui::Dummy({0, 10 * px});
                 WrappedText(fonts.regular, Text(18), theme::Secondary(), i18n::Text("No target is available on this map."));
             }
+            if (columns) ImGui::EndTable();
 
             if (!(workshop && s.cardPreview)) {
                 panel::CardRule(px);
@@ -665,10 +718,10 @@ namespace fo76mm::ui {
                 if (!wasPreview) ShowNotice(s, i18n::Text("This activity has ended."));
             }
         }
-        if (s.options || model.nuke->active || RespawnActive(model)) {
+        if (s.options || model.nuke->active || RespawnActive(model) || DestinationPickActive(model)) {
             CloseActivityCard(s);
-            // Hidden under the respawn panel, it must not take Back either.
-            if (RespawnActive(model)) s.activityPanel = false;
+            // Hidden under the respawn or pick panel, it must not take Back either.
+            if (RespawnActive(model) || DestinationPickActive(model)) s.activityPanel = false;
             return;
         }
 

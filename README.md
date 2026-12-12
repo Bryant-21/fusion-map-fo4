@@ -8,7 +8,7 @@ record has a map texture and map bounds gets a map, whichever plugin adds it.
 
 | View | What |
 |---|---|
-| Full-screen map | **M** (View on a controller): pan, zoom, markers, quests, search, pins, fast travel, map styles |
+| Full-screen map | **M** (hold Menu/Start on a controller): pan, zoom, markers, quests, search, pins, fast travel, map styles |
 | Live map | Skyrim-style: the world itself seen from the sky, drawn by the game from its terrain and LOD under the current weather |
 | Realtime | the full-screen map with the game left running, or a live map on the raised Pip-Boy arm while you walk |
 | Minimap | HUD overlay: circle, square or rounded square, rotating with the player |
@@ -69,7 +69,8 @@ running behind the map: NPC markers move and timers keep counting.
 
 **Map Options → Gameplay → M opens → Pip-Boy (realtime)** raises the left arm instead and shows a live
 map on the Pip-Boy, centred on the player, while the game runs and the player keeps walking and looking
-around. In power armor the gauntlet opens with the map floating above it as a hologram. M lowers it.
+around. In power armor the gauntlet opens with the map floating above it as a hologram. M lowers it;
+with **Hold to show** on, it stays up only while M is held. M is **Open map** in Fusion Settings → Keybindings.
 It takes no input. **Pip-Boy map style** picks what it draws outdoors (Automatic follows the full-screen
 Map Style); **Realistic interiors** shows interiors on it as the colour render, like the full-screen map's
 Realistic style.
@@ -189,10 +190,11 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Topographic controls (`[Map] TopoInterval = 0`, `TopoRelief = 200`, `TopoLight = 315`, `TopoContours = true`, `TopoCoast = true`, `TopoUnderwater = false`) - Contour spacing in game units (0 = automatic, up to 4096), relief strength times 100 (0 to 600; the slider shows 0 to 6), light direction in degrees (0 to 360), contour lines, coastline and underwater relief. Topographic styles only.
 * Interface style (`FusionUI.toml` `[Style]`, `Automatic`) - The look of panels and buttons, shared with Fusion HUD and Fusion settings. Automatic follows the Pip-Boy you wear, else Fallout 76.
 * M opens (`Preferences.mOpens = "fullscreen"`) - `fullscreen`, `pipboy` (realtime) or `standard` (the game's Pip-Boy). Also on the Gameplay page.
+* Hold to show (`Preferences.glanceHold = false`) - The realtime Pip-Boy is up only while the map key is held; off, one press raises it and the next lowers it. Realtime only.
 * Pip-Boy map zoom (`Preferences.glanceRange = 12288`) - Game units from centre to edge on the realtime Pip-Boy (2048 to 16384; the slider shows 6144 / range as a zoom factor). Realtime only.
 * Pip-Boy map style (`Preferences.glanceStyle = "auto"`) - What the realtime Pip-Boy draws outdoors: `auto` (follows Map Style; Live follows as `realistic`), `standard` (map image), `realistic`, `live` or a `topo_*` style. Realtime only.
 * Realistic interiors (`Preferences.glanceRealistic = false`) - The realtime Pip-Boy shows interiors as the colour render. Realtime only.
-* UI color (`Preferences.uiColor = "hud"`) - Text, borders and highlights: `hud`, `pipboy` or a `#RRGGBB` color.
+* UI color (`Preferences.uiColor = "hud"`) - Text, borders and highlights: `hud`, `pipboy` or a `#RRGGBB` color. With Fusion's Custom color scheme, `hud` uses your Main color, and panels, highlights, enemies, friends and warnings use your colors too.
 * Location icons (`[MapIcons.<map id>] Scale = 1.0`, `Color`, `Colorize = false`) - Per-world icon size (0.25 to 4), color (`hud`, `pipboy` or `#RRGGBB`; none = game color) and colorize mode, with its own Default button.
 * Screen effects (`[Map] CRT = false`, `Scanlines = false`, `CRTCurve = false`, `CRTFlicker = false`) - CRT, Scanlines, Curve and Flicker.
 * Readability (`Preferences.questMarkerPreview = true`, `textSize = 1.0`, `colorblindPalette = "off"`, `alternateColors = false`) - Quest details on marker hover, text size (1.0 to 1.4), colorblind palette and blue / orange NPC colors.
@@ -201,6 +203,7 @@ invalid value reads as the default. Edit the file only with the game closed.
 
 * Fog of war (`Preferences.fogOfWar = false`) - Covers unexplored terrain; known locations and quest markers stay visible. Exploration is saved with the character.
 * Interior door markers (`Preferences.interiorDoors = false`) - Ordinary doors on interior maps and the minimap.
+* Outdoor door markers (`Preferences.outdoorDoors = false`, `outdoorDoorRange = 4096`) - Nearby doors that lead inside, on the minimap and the realtime Pip-Boy map outdoors, within 1024 to 8192 game units. A quest door replaces the ordinary marker.
 * Show reputation (`[Map] ShowReputation = true`) - Faction reputation on the converted Appalachia map.
 * Marker layers (`[Map.Layers] locations = true`, `quests = true`, `actors = true`, `events = true`, `zones = true`) - Locations, Quest objectives, Nearby NPCs, Public events and Blast zones.
 * Supply Lines, grouping, legend (`Preferences.showSupplyLines = true`, `clusters = true`, `legend = false`) - Supply Lines, Group locations when zoomed out, Icon legend.
@@ -217,6 +220,8 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Spend caps to fast travel (`Preferences.paidTravel = false`) - Up to 60 caps within a region, 150 to change regions; Travel Agent gives 30% off; free in a vertibird.
 * Fast travel from all interiors (`Preferences.travelFromAllInteriors = false`) - Fast travel from any interior, not only those marked for it; combat and the game's other limits still apply.
 * Fast travel in Survival (`Preferences.survivalFastTravel = false`) - Fast travel in Survival as on other difficulties, to any discovered location rather than only those Survival lists (Safe Travels and similar mods fill that list); combat, weight and the game's other limits still apply.
+* Quest Vault Boys (`Preferences.questArt = true`) - Plays the quest's own Vault Boy animation, from your installed files, on its expanded card.
+* Quest list (`Preferences.questTab = "all"`, `questSort = "tracked"`) - The quest panel's tab (`all`, `main`, `side`, `misc`) and sort (`tracked`, `nearest`, `name`, `recent`), kept as you left them.
 * Workshops (`Preferences.workshopMode = "standard"`) - `expanded` adds supply balances, shortages and connections.
 * Exploration trail (`Preferences.recordTrail = true`, `showTrail = true`, `trailInterval = 5`, `trailAllSessions = false`) - Record the trail, show it, seconds between points (1 to 60), and whether playback covers every session.
 * Cursor speed (`[Map] CursorSpeed = 150`) - Controller cursor speed in percent: 100 Slow, 150 Normal, 225 Fast, 300 Very fast (50 to 400).

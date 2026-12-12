@@ -52,7 +52,7 @@ namespace fo76mm::ui {
             const ImVec2 max{at.x + box.x, at.y + box.y};
             const ImU32 alpha = dim ? 0x80 : 0xFF;
             const auto faded = [alpha](ImU32 c) { return (c & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); };
-            list->AddRectFilled(at, max, faded(hot ? kButtonHot : kButton));
+            list->AddRectFilled(at, max, faded(theme::Fill(hot ? kButtonHot : kButton, hot)));
             if (hot) list->AddRect({at.x - 1.5F, at.y - 1.5F}, {max.x + 1.5F, max.y + 1.5F}, Gold(), 0, 0, 3);
             else list->AddRect(at, max, faded(theme::Edge()));
             list->AddText(fonts.regular, size, {at.x + padding, at.y + padding}, faded(theme::Ink()), label.c_str(), nullptr, width - 2 * padding);
@@ -135,11 +135,12 @@ namespace fo76mm::ui {
                     const float size = Text(18);
                     const ImVec2 extent = fonts.bold->CalcTextSizeA(size, FLT_MAX, 0, choice.name.c_str());
                     const ImVec2 at{c.x + radius + 8 * px, c.y - extent.y / 2};
-                    list->AddRectFilled({at.x - 6 * px, at.y - 3 * px}, {at.x + extent.x + 6 * px, at.y + extent.y + 3 * px}, kPanel);
+                    list->AddRectFilled({at.x - 6 * px, at.y - 3 * px}, {at.x + extent.x + 6 * px, at.y + extent.y + 3 * px}, theme::Fill(kPanel));
                     list->AddText(fonts.bold, size, at, theme::Ink(), choice.name.c_str());
                 }
             }
-            DrawReputation(list, client, {24 * px + 480.8F * frame.height / 1080.0F, frame.height - 24 * px}, frame.height / 1080.0F);
+            const float reputation = frame.height / 1080.0F * s.interfaceScale;
+            DrawReputation(list, client, {24 * px + 480.8F * reputation, frame.height - 24 * px}, reputation);
         }
         ImGui::End();
 
@@ -153,7 +154,7 @@ namespace fo76mm::ui {
             const bool canFocus = !ImGui::IsWindowAppearing();
             const auto& fonts = fo76mm::ui::theme::Fonts();
             auto* list = ImGui::GetWindowDrawList();
-            list->AddRectFilled({frame.width - width, 0}, {frame.width, frame.height}, kPanel);
+            list->AddRectFilled({frame.width - width, 0}, {frame.width, frame.height}, theme::Fill(kPanel));
             const float inner = width - 2 * padding;
 
             std::string title = Label(data, "$B21_RespawnTitle", "Respawn");

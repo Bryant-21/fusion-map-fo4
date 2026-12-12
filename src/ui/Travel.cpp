@@ -122,7 +122,7 @@ namespace fo76mm::ui {
         ImGui::SetNextWindowPos({frame.width / 2, frame.height / 2}, ImGuiCond_Always, {0.5F, 0.5F});
         ImGui::SetNextWindowSize({std::min(480 * px, frame.width * 0.85F), 0});
         ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, IM_COL32(0, 0, 0, 140));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(24, 28, 29, 245));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::Fill(IM_COL32(24, 28, 29, 245)));
         ImGui::PushStyleColor(ImGuiCol_Border, fusionui::kit::Accent());
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {26 * px, 26 * px});
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1);

@@ -2,13 +2,15 @@
 #include "pch.h"
 #endif
 #include "ui/Views.h"
-#include "map/QuestMarkerPresentation.h"
 
 #include "fusionui/GameStyle.h"
+#include "fusionui/QuestMarkers.h"
 #include "fusionui/Kit.h"
 #include "fusionui/Paths.h"
+#include "fusionui/fo76/Markers.h"
 #include "map/MapPackLoader.h"
 #include "map/MarkerList.h"
+#include "map/view/MarkerColors.h"
 #include "map/view/MarkerIconKey.h"
 #include "map/view/Palette.h"
 #include "ui/MapClient.h"
@@ -56,35 +58,31 @@ namespace fo76mm::ui {
         }
 
         void DrawRegionLabels(ImDrawList* list, const UiState& s, view::Viewport vp, const view::VisibilityContext& vis,
-                              bool townNames) {
-            if (!view::RegionLabelsVisible(view::RelativeZoom(s.view, vp, s.world->mapW, s.world->mapH))) return;
+                              bool townNames, const view::LabelBox& safe) {
+            const auto alpha = static_cast<float>(view::RegionLabelAlpha(view::RelativeZoom(s.view, vp, s.world->mapW, s.world->mapH)));
+            if (alpha <= 0) return;
             auto* font = fo76mm::ui::theme::Fonts().bold;
             const float regionSize = static_cast<float>(vp.height / 1080.0) * 36;
             std::vector<std::tuple<std::string, double, double, float, float>> labels;  // name, map x/y, size, y offset
             for (const auto& label : s.world->regionLabels) labels.emplace_back(label.name, label.px, label.py, regionSize, 0.0F);
             if (townNames)
                 for (const auto& m : s.markers)
-                    if (m.kind == view::MarkerKind::Location && !m.name.empty() && view::ClassifyLocation(m) == "towns" &&
-                        view::IsShown(m, vis))
-                        labels.emplace_back(m.name, m.px, m.py, regionSize * 0.6F, regionSize);
-            std::vector<std::pair<ImVec2, ImVec2>> occupied;
+                    if (m.kind == view::MarkerKind::Location && !m.town.empty() && view::IsShown(m, vis))
+                        labels.emplace_back(m.town, m.px, m.py, regionSize * 0.6F, regionSize);
+            std::vector<view::LabelBox> occupied;
             for (auto& [name, px, py, size, offset] : labels) {
                 const float pad = size * 0.25F;
                 for (char& c : name) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-                auto center = ToScreen(s.view, px, py);
-                center.y += offset;
+                const auto anchor = ToScreen(s.view, px, py);
                 const auto text = font->CalcTextSizeA(size, FLT_MAX, 0, name.c_str());
-                const ImVec2 min{center.x - text.x / 2 - pad, center.y - text.y / 2 - pad};
-                const ImVec2 max{center.x + text.x / 2 + pad, center.y + text.y / 2 + pad};
-                if (max.x < 0 || max.y < 0 || min.x > vp.width || min.y > vp.height) continue;
-                if (std::any_of(occupied.begin(), occupied.end(), [&](const auto& box) {
-                    return min.x < box.second.x && max.x > box.first.x && min.y < box.second.y && max.y > box.first.y;
-                })) continue;
-                occupied.emplace_back(min, max);
-                list->AddRectFilled(min, max, IM_COL32(16, 18, 17, 85));
+                const auto box = view::PlaceRegionLabel(anchor.x, anchor.y + offset, text.x + 2 * pad, text.y + 2 * pad, safe, occupied);
+                if (!box) continue;
+                occupied.push_back(*box);
+                const ImVec2 min{static_cast<float>(box->left), static_cast<float>(box->top)};
+                list->AddRectFilled(min, {static_cast<float>(box->right), static_cast<float>(box->bottom)}, IM_COL32(16, 18, 17, static_cast<int>(85 * alpha)));
                 const ImVec2 pos{min.x + pad, min.y + pad};
-                list->AddText(font, size, {pos.x + 1, pos.y + 2}, IM_COL32(0, 0, 0, 170), name.c_str());
-                list->AddText(font, size, pos, IM_COL32(232, 218, 175, 190), name.c_str());
+                list->AddText(font, size, {pos.x + 1, pos.y + 2}, IM_COL32(0, 0, 0, static_cast<int>(170 * alpha)), name.c_str());
+                list->AddText(font, size, pos, IM_COL32(232, 218, 175, static_cast<int>(190 * alpha)), name.c_str());
             }
         }
 
@@ -128,6 +126,7 @@ namespace fo76mm::ui {
                 s.markerScale = s.world->markerScale;
                 s.markerColor = s.world->markerColor;
                 s.markerColorize = s.world->markerColorize;
+                s.markerColorSet = s.world->markerColorSet;
                 if (s.world->hasBaked) s.baked = baked::Load(fusionui::PluginAssetDir() / "maps" / s.world->id);
                 client.UsePackAtlas(s.world->id, s.world->scenePlugin);
                 s.view = {view::CoverScale(vp, s.world->mapW, s.world->mapH), 0, 0};
@@ -143,11 +142,15 @@ namespace fo76mm::ui {
                 s.waypoint = *model.waypoint;
             }
             if (!s.world) return;
-            if (model.pins != s.pins || model.activities != s.activities || s.markers.empty()) {
+            if (model.pins != s.pins || model.activities != s.activities || model.liveMarkers != s.liveMarkers ||
+                model.actors != s.actors || s.markers.empty()) {
                 s.pins = model.pins;
                 s.activities = model.activities;
+                s.liveMarkers = model.liveMarkers;
+                s.actors = model.actors;
                 const bool current = s.activities->world == s.world->id && s.activities->sequence != 0;
-                s.markers = MergeMarkers(*s.world, s.baked, *s.pins, current ? s.activities.get() : nullptr);
+                s.markers = MergeMarkers(*s.world, s.baked, *s.pins, current ? s.activities.get() : nullptr, s.liveMarkers.get(),
+                    s.actors.get());
             }
             const auto& player = *model.player;
             if (player.show && !s.haveCentered) {
@@ -280,9 +283,7 @@ namespace fo76mm::ui {
             if (!texture && drawn) {
                 // The relief (or nothing) stands in until the terrain render is ready; the notice below shows its progress.
             } else if (!texture) {
-                const std::string message = world.image.starts_with("game:")
-                    ? i18n::Format("Map image missing: Data/{}", world.image.substr(5))
-                    : i18n::Format("Map image missing: Data/F4SE/Plugins/FusionMap/{}", world.image);
+                const std::string message = i18n::Text("Map image missing - see FusionMap.log");
                 const ImVec2 size = ImGui::CalcTextSize(message.c_str());
                 list->AddText({static_cast<float>(vp.width - size.x) / 2, static_cast<float>(vp.height - size.y) / 2},
                               fusionui::kit::theme::Warning, message.c_str());
@@ -306,7 +307,7 @@ namespace fo76mm::ui {
                 const char* message = notice.c_str();
                 const auto size = ImGui::CalcTextSize(message);
                 const ImVec2 at{static_cast<float>(vp.width - size.x) / 2, 66 * fusionui::kit::UiScale()};
-                list->AddRectFilled({at.x - 10, at.y - 6}, {at.x + size.x + 10, at.y + size.y + 6}, IM_COL32(24, 28, 29, 245), 4);
+                list->AddRectFilled({at.x - 10, at.y - 6}, {at.x + size.x + 10, at.y + size.y + 6}, theme::Fill(IM_COL32(24, 28, 29, 245)), 4);
                 list->AddText(at, fusionui::kit::theme::Warning, message);
             }
         }
@@ -369,12 +370,13 @@ namespace fo76mm::ui {
                 const ImVec2 r{static_cast<float>(area.rx * s.view.s), static_cast<float>(area.ry * s.view.s)};
                 const bool selected = s.selectedActivity == area.marker.activity;
                 const auto* preset = view::FindColorblindPalette(model.preferences->colorblindPalette);
+                const auto enemy = [&](ImU32 ink) { return area.marker.hostile ? fusionui::uicolors::Color(fusionui::uicolors::Role::Enemy, ink) : ink; };
                 const ImU32 fill = preset ? Col(area.marker.hostile ? preset->hostile : preset->quest, selected ? 0.35F : 0.2F) :
                     area.marker.hostile ? IM_COL32(222, 75, 64, 51) : selected ? IM_COL32(245, 204, 92, 89) : IM_COL32(245, 204, 92, 51);
-                list->AddEllipseFilled(c, r, fill);
+                list->AddEllipseFilled(c, r, enemy(fill));
                 const ImU32 edge = preset ? Col(area.marker.hostile ? preset->hostile : preset->quest) :
                     area.marker.hostile ? IM_COL32(0xFF, 0x6B, 0x60, 0xFF) : IM_COL32(245, 204, 92, 255);
-                list->AddEllipse(c, r, edge, 0, 0,
+                list->AddEllipse(c, r, enemy(edge), 0, 0,
                                  selected ? 2.0F : 1.0F);
             }
         }
@@ -501,21 +503,24 @@ namespace fo76mm::ui {
             if (s.waypoint.show) arrow(s.waypoint.px, s.waypoint.py, waypoint, true, {});
         }
 
-        void DrawTip(ImDrawList* list, const std::string& text, ImVec2 anchor, float markerSize, ImU32 color) {
+        void DrawTip(ImDrawList* list, const std::string& text, ImVec2 anchor, float markerSize, ImU32 color,
+                     const std::string& note = {}, ImU32 noteColor = 0) {
             auto* font = fo76mm::ui::theme::Fonts().bold;
             const float size = 22.0F * fusionui::kit::TextScale();
             const auto newline = text.find('\n');
-            const std::string lines[2] = {text.substr(0, newline), newline == std::string::npos ? "" : text.substr(newline + 1)};
+            std::vector<std::pair<std::string, ImU32>> lines{{text.substr(0, newline), color}};
+            if (newline != std::string::npos) lines.emplace_back(text.substr(newline + 1), color);
+            if (!note.empty()) lines.emplace_back(note, noteColor);
             const float lineHeight = size * 1.2F;
-            const float height = lineHeight * (lines[1].empty() ? 1.0F : 2.0F);
+            const float height = lineHeight * static_cast<float>(lines.size());
             const float bottom = std::max(56.0F + height, anchor.y - markerSize * 0.65F - 4.0F);
-            for (int i = 0; i < 2; ++i) {
-                if (lines[i].empty()) continue;
-                const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0, lines[i].c_str());
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                const auto& [line, ink] = lines[i];
+                const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0, line.c_str());
                 const ImVec2 pos{anchor.x - extent.x / 2, bottom - height + lineHeight * static_cast<float>(i) + (lineHeight - extent.y) / 2};
                 for (const ImVec2 offset : {ImVec2{0, 1}, ImVec2{1, 1}, ImVec2{-1, 1}, ImVec2{0, 2}})
-                    list->AddText(font, size, {pos.x + offset.x, pos.y + offset.y}, IM_COL32(0, 0, 0, 220), lines[i].c_str());
-                list->AddText(font, size, pos, color, lines[i].c_str());
+                    list->AddText(font, size, {pos.x + offset.x, pos.y + offset.y}, IM_COL32(0, 0, 0, 220), line.c_str());
+                list->AddText(font, size, pos, ink, line.c_str());
             }
         }
 
@@ -571,6 +576,7 @@ namespace fo76mm::ui {
         // weather, seen through a camera this view's pan and zoom place. The drawn map stays until the camera is there.
         bool UpdateLive(MapClient& client, UiState& s, const MapState& model, view::Viewport vp) {
             s.view.live = nullptr;
+            s.liveExpected = false;
             s.view.maxScale = view::kMaxScale;
 #ifdef FUSIONMAP_PREVIEW
             (void)client, (void)model, (void)vp;
@@ -584,15 +590,20 @@ namespace fo76mm::ui {
             const bool style = mode == "live" ||
                 (world.image.starts_with(MapPackLoader::kDrawnPrefix) && mode != "realistic" && topo::StyleIndex(mode) < 0);
             const bool wanted = style && !world.image.starts_with("interior:") && !model.nuke->active && b.Valid();
+            const bool heights = topo::RuntimeConfigured();
+            const auto raster = wanted && heights ? topo::RequestTerrain({world.worldspace, world.terrainPlugin, world.terrainObject, b}) : nullptr;
+            // The camera's height follows the ground; entering before the heights load framed it over height 0 and
+            // snapped it down seconds later, so the drawn map stays until they are in.
+            const bool waitHeights = wanted && heights && !raster;
             const auto lens = live::Current();
-            if (!wanted || !lens || lens->pack != world.id) {
-                live::Request(wanted ? world.id : std::string(), std::nullopt);
+            s.liveExpected = wanted && live::Expected(world.id);
+            s.liveEntered = lens && lens->pack == world.id;
+            if (!wanted || waitHeights || !s.liveEntered) {
+                live::Request(wanted && !waitHeights ? world.id : std::string(), std::nullopt);
                 return false;
             }
             const maptf::Affine affine{b.left, b.top, world.mapW / (b.right - b.left), world.mapH / (b.top - b.bottom)};
             view::ClampLiveZoom(s.view, vp, world.mapW, world.mapH, view::LiveMaxScale(lens->lens, vp, affine));
-            const auto raster = topo::RuntimeConfigured()
-                ? topo::RequestTerrain({world.worldspace, world.terrainPlugin, world.terrainObject, b}) : nullptr;
             double cx = 0, cy = 0;
             maptf::AffinePixelToWorld(affine, (vp.width / 2 - s.view.tx) / s.view.s, (vp.height / 2 - s.view.ty) / s.view.s, cx, cy);
             // Skyrim's ground follow: the camera eases to the height under the screen centre.
@@ -696,7 +707,9 @@ namespace fo76mm::ui {
         }
     }
 
-    void DrawPlayerIcon(ImDrawList* list, ImVec2 center, double heading, const view::Palette& palette, float scale) {
+    void DrawPlayerIcon(ImDrawList* list, ImVec2 center, double heading, const view::Palette& automatic, float scale) {
+        const auto chosen = view::CurrentIconColors().player;
+        const auto palette = chosen ? view::PaletteFromColor(*chosen) : automatic;
         const float unit = 26.0F * scale / 24.0F;
         const float angle = static_cast<float>(heading * std::numbers::pi / 180.0);
         const float cs = std::cos(angle), sn = std::sin(angle);
@@ -710,23 +723,52 @@ namespace fo76mm::ui {
         list->AddPolyline(points, 4, Col(palette.shadow), ImDrawFlags_Closed, 1.4F * unit);
     }
 
+    namespace {
+        // The dark rim is the art's .back layer, else a shadow. Hollow swaps ink and rim.
+        void DrawMark(ImDrawList* list, std::string_view key, ImVec2 center, float size, ImU32 ink, float alpha, bool hollow = false,
+                      float angle = 0) {
+            auto dark = IM_COL32(0x18, 0x1C, 0x1D, static_cast<int>(alpha * 255));
+            if (hollow) std::swap(ink, dark);
+            const auto back = std::string(key) + ".back";
+            const float off = std::max(1.0F, size / 24);
+            if (fusionui::icons::HasArt(back)) fusionui::icons::Draw(list, back, center, size, dark, 1.0F, false, angle);
+            else for (const auto d : {ImVec2{off, 0}, ImVec2{-off, 0}, ImVec2{0, off}, ImVec2{0, -off}})
+                fusionui::icons::Draw(list, key, {center.x + d.x, center.y + d.y}, size, dark, 1.0F, false, angle);
+            fusionui::icons::Draw(list, key, center, size, ink, 1.0F, false, angle);
+        }
+    }
+
     bool DrawBuiltinIcon(ImDrawList* list, std::string_view sym, ImVec2 center, float size, float alpha,
                          std::string_view colorblindPalette, bool tracked, bool mainQuest) {
         constexpr std::string_view kPin = "b21_Pin_";
         const bool pin = sym.starts_with(kPin);
-        // The fo76 style draws every quest target as the stemless square.
-        const bool fo76Quest = fusionui::fo76::theme::Fo76Inks() && sym.starts_with("fo4_Quest");
-        const auto shape = fo76Quest ? quest_marker::Shape::Square : quest_marker::SelectShape(sym, mainQuest);
-        if (!pin && shape == quest_marker::Shape::None) return false;
+        if (sym.starts_with("fo4_Quest") || sym == "b21_MainQuest") {
+            // The same icons as FusionHUD's compass, in the map's quest colours.
+            namespace markers = fusionui::fo76::markers;
+            const auto quest = view::QuestPaletteFor(colorblindPalette);
+            const auto mark = fusionui::quest_markers::Quest(mainQuest || sym == "b21_MainQuest", sym == "fo4_QuestDoor");
+            const auto key = fusionui::quest_markers::Key(theme::Look(), mark);
+            if (!key.empty()) {
+                // Fallout 3 / New Vegas quest marks point down at the target, as FusionHUD's do; the art points up for the
+                // compass. Door marks carry a picture and keep their way up.
+                const auto look = theme::Look();
+                const bool down = (look == theme::Family::NewVegas || look == theme::Family::Fallout3) &&
+                                  (mark == fusionui::quest_markers::Mark::Main || mark == fusionui::quest_markers::Mark::Side);
+                DrawMark(list, key, center, size, Col(tracked ? quest.bright : quest.mid, alpha), alpha, !tracked,
+                         down ? std::numbers::pi_v<float> : 0.0F);
+                return true;
+            }
+            const auto shape = markers::Pin(mainQuest || sym == "b21_MainQuest", sym == "fo4_QuestDoor");
+            const auto light = Col(quest.bright);
+            const auto box = markers::Bounds(shape);
+            const float unit = size / (box.bottom - box.top);
+            markers::Draw(list, shape, {center.x, center.y + size / 2 - box.bottom * unit}, unit, {light, light, light, markers::kDark}, alpha, !tracked);
+            return true;
+        }
+        if (!pin) return false;
         const float unit = size / 32.0F;
         const ImVec2 o{center.x - size / 2, center.y - size / 2};
         const auto a = static_cast<int>(std::clamp(alpha, 0.0F, 1.0F) * 255.0F);
-        if (!pin) {
-            // The HUD's main quest square (no stem, unlike the compass).
-            DrawSharedIcon(list, "hud.quest.main", center, size,
-                           tracked ? view::QuestPaletteFor(colorblindPalette) : view::MutedPalette, alpha);
-            return true;
-        }
         const auto* preset = view::FindColorblindPalette(colorblindPalette);
         const ImU32 light = preset ? Col(preset->quest, alpha) : IM_COL32(0xFF, 0xFF, 0xCB, a);
         const ImU32 dark = IM_COL32(0x18, 0x1C, 0x1D, a);
@@ -755,13 +797,29 @@ namespace fo76mm::ui {
     }
 
     void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
-                       const view::Palette& palette) {
-        DrawSharedIcon(list, view::ActorIconKey(m, filters), center, size, palette);
+                       const view::Palette& palette, float alpha) {
+        if (m.pet && !m.dead) {
+            namespace markers = fusionui::fo76::markers;
+            const auto ink = Col(palette.bright, alpha);
+            if (const auto key = fusionui::quest_markers::Key(theme::Look(), fusionui::quest_markers::Mark::Pet); !key.empty()) return DrawMark(list, key, center, size, ink, alpha);
+            markers::Draw(list, markers::Shape::Paw, center, size / 7.2F, {ink, ink, ink, markers::kDark}, alpha);
+            return;
+        }
+        DrawSharedIcon(list, view::ActorIconKey(m, filters), center, size, palette, alpha);
     }
 
     view::PaletteContext MakePaletteContext(const UiState& s, const MapState& model) {
-        view::PaletteContext ctx{view::PaletteFromColor(AccentRgb(view::ResolveColor(s.markerColor, model.hudColor, model.accent))), std::nullopt, s.markerColorize,
+        const auto picked = [](fusionui::uicolors::Role role) -> std::optional<view::Palette> {
+            const ImU32 color = fusionui::uicolors::Picked(role);
+            return color ? std::optional(view::PaletteFromColor(AccentRgb(color))) : std::nullopt;
+        };
+        // Icons whose color was never chosen take the Custom scheme's Main, which the HUD color is by now.
+        const bool main = s.markerColor.empty() && fusionui::uicolors::Picked(fusionui::uicolors::Role::Main);
+        view::PaletteContext ctx{view::PaletteFromColor(AccentRgb(view::ResolveColor(main ? "hud" : s.markerColor, model.hudColor, model.accent))), std::nullopt, s.markerColorize,
                                  model.preferences->alternateColors, model.preferences->colorblindPalette};
+        if (s.markerColorize) ctx.colors = view::FindMarkerColorSet(s.markerColorSet);
+        ctx.enemy = picked(fusionui::uicolors::Role::Enemy);
+        ctx.friendly = picked(fusionui::uicolors::Role::Friendly);
         if (const auto* preset = view::FindColorblindPalette(ctx.colorblindPalette)) ctx.pip = view::PaletteFromColor(preset->location);
         // The fo76 colour scheme's own look; a custom icon colour stays the player's choice.
         if (fusionui::fo76::theme::Fo76Inks() && !view::ParseColor(s.markerColor)) ctx.world = view::PaletteFromColor(view::Fo76LocationBlue);
@@ -794,7 +852,9 @@ namespace fo76mm::ui {
         const auto& prefs = *model.preferences;
         vis.actors = {prefs.friendly, prefs.enemies, prefs.companions, prefs.legendaryOnly, prefs.detectedOnly, prefs.corpses, prefs.vendors};
         vis.locationCategories = prefs.locationCategories;
+        if (s.world && s.world->id.starts_with("interior:")) vis.floor = model.floors.shown;
         vis.doors = prefs.interiorDoors || !s.world || !s.world->id.starts_with("interior:");
+        vis.untrackedQuests = prefs.untrackedQuests;
         vis.isSupplyLocation = [&s](const view::Marker& m) {
             if (!s.world || m.kind == view::MarkerKind::Actor || m.kind == view::MarkerKind::Pin) return false;
             return std::any_of(s.world->supplyPoints.begin(), s.world->supplyPoints.end(), [&m](const auto& p) {
@@ -803,6 +863,10 @@ namespace fo76mm::ui {
             });
         };
         return vis;
+    }
+
+    view::GameClock MakeClock(const MapState& model) {
+        return {model.status->hasCalendar ? std::optional{model.status->clock} : std::nullopt, model.preferences->twelveHourClock};
     }
 
     void CenterAndPulse(UiState& s, const view::Marker& m, view::Viewport vp) {
@@ -816,7 +880,7 @@ namespace fo76mm::ui {
         std::vector<const view::Marker*> group;
         for (const auto& m : s.markers) {
             const bool member = mode == "favorites" ? IsFavorite(s, m) && view::NormalLocationVisible(m, vis)
-                                                    : m.kind != view::MarkerKind::Quest && vis.isSupplyLocation(m);
+                                                    : m.kind != view::MarkerKind::Quest && m.id != view::PowerArmorId && vis.isSupplyLocation(m);
             if (member) group.push_back(&m);
         }
         std::stable_sort(group.begin(), group.end(), [](const view::Marker* a, const view::Marker* b) { return a->name < b->name; });
@@ -833,10 +897,13 @@ namespace fo76mm::ui {
 
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize({frame.width, frame.height});
+        // A window clips its content by its border, and the game would show through there.
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
         ImGui::Begin("##canvas", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav |
                          ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar();
         auto* list = ImGui::GetWindowDrawList();
         const bool hovered = !s.options && ImGui::IsWindowHovered();
         if (!s.world) {
@@ -848,31 +915,39 @@ namespace fo76mm::ui {
         HandleMouse(s, vp, hovered);
         const bool live = UpdateLive(client, s, model, vp);
         TrackViewSave(s, model, vp);
+        if (!live && s.liveExpected) {
+            // In map mode but not framed yet, the game's own frame is the world without its near cells.
+            if (s.liveEntered) list->AddRectFilled({0, 0}, {frame.width, frame.height}, fusionui::kit::theme::Viewport);
+            ImGui::End();
+            return;
+        }
 
         const auto pip = view::PaletteFromColor(AccentRgb(model.accent));
         // Live, the game's frame is the map; fog of war is a flat image that would not follow the tilt.
         if (!live) {
             list->AddRectFilled({0, 0}, {frame.width, frame.height}, fusionui::kit::theme::Viewport);
             DrawMapImage(client, list, s, model, pip, vp);
-            DrawFog(client, list, s, model);
         }
+        DrawEnemyLevels(list, s, model, vp);
+        if (!live) DrawFog(client, list, s, model);
         DrawInfestations(client, list, s, model);
 
         const auto vis = MakeVisibility(s, model);
         const auto& prefs = *model.preferences;
-        DrawRegionLabels(list, s, vp, vis, prefs.townNames);
+        const float scale = fusionui::kit::UiScale();
+        const auto objectives = ObjectiveFrameOf(frame, scale);
+        DrawRegionLabels(list, s, vp, vis, prefs.townNames, {objectives.left, objectives.top, objectives.right, objectives.bottom});
         const auto paletteCtx = MakePaletteContext(s, model);
 
         const double relZoom = view::RelativeZoom(s.view, vp, s.world->mapW, s.world->mapH);
         const float markerSize = CurrentMarkerSize(s, vp);
         const float actorSize = static_cast<float>(view::ActorScreenSize(vp.height));
-        const float scale = fusionui::kit::UiScale();
-        const auto objectives = ObjectiveFrameOf(frame, scale);
 
         DrawObjectiveAreas(list, s, model, vis);
         DrawZones(client, list, s, model, frame);
         DrawTrail(list, s, model, vp, view::QuestPaletteFor(prefs.colorblindPalette));
         DrawSupplyLines(list, s, model, paletteCtx.pip);
+        DrawRoutes(list, s, model, view::QuestPaletteFor(prefs.colorblindPalette), markerSize);
         s.drawn = view::GroupMarkers(s.markers, vis, s.view, vp, relZoom, prefs.clusters);
         std::optional<std::size_t> hover;
         if (hovered && !s.dragging) {
@@ -905,15 +980,15 @@ namespace fo76mm::ui {
             }
             const auto palette = view::MarkerPalette(m, vis, paletteCtx);
             if (m.kind == view::MarkerKind::Actor) {
-                DrawActorIcon(list, m, vis.actors, c, actorSize * hoverScale, palette);
+                DrawActorIcon(list, m, vis.actors, c, actorSize * hoverScale, palette, view::FloorAlpha(m, vis));
                 continue;
             }
             if (IsObjective(m) && !objectives.Contains(c)) continue;  // its edge arrow shows instead
             const float half = iconSize / 2;
             if (c.x + half < 0 || c.y + half < 0 || c.x - half > frame.width || c.y - half > frame.height) continue;
             const float alpha = view::MarkerAlpha(m, vis);
-            if (DrawBuiltinIcon(list, m.sym, c, iconSize, alpha, prefs.colorblindPalette, m.tracked, m.mainQuest)) continue;
             const ImVec2 iconCenter{c.x, view::IconCenterY(client.MarkerKey(m.sym), c.y, iconSize)};
+            if (DrawBuiltinIcon(list, m.sym, iconCenter, iconSize, alpha, prefs.colorblindPalette, m.tracked, m.mainQuest)) continue;
             if (!client.DrawMarkerIcon(list, m.sym, iconCenter, iconSize, ToPalette4(palette), alpha))
                 list->AddCircleFilled(c, iconSize * 0.25F, Col(palette.bright, alpha));
             if (IsFavorite(s, m)) DrawFavoriteBadge(list, c.x, c.y, iconSize, view::QuestPaletteFor(prefs.colorblindPalette));
@@ -931,8 +1006,11 @@ namespace fo76mm::ui {
         if (hover && !previewed) {
             const auto& m = s.drawn[*hover];
             const auto palette = view::MarkerPalette(m, vis, paletteCtx);
-            DrawTip(ImGui::GetForegroundDrawList(), view::TipText(m, vis), ToScreen(s.view, m.px, m.py),
-                    m.kind == view::MarkerKind::Actor ? actorSize : markerSize, Col(palette.bright));
+            const bool leveled = prefs.enemyLevels != "off" && m.enemyLevel > 0 && view::HasDiscoveredTravel(m, vis);
+            const auto danger = view::DangerColor(enemy_level::Compare(m.enemyLevel, model.enemyLevels->playerLevel), prefs.colorblindPalette);
+            DrawTip(ImGui::GetForegroundDrawList(), view::TipText(m, vis, MakeClock(model)), ToScreen(s.view, m.px, m.py),
+                    m.kind == view::MarkerKind::Actor ? actorSize : markerSize, Col(palette.bright),
+                    leveled ? i18n::Format("Enemies: about level {}", m.enemyLevel) : std::string(), Col(danger));
         }
         ImGui::End();
     }

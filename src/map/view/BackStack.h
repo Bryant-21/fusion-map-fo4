@@ -11,6 +11,7 @@ namespace fo76mm::view {
         PinEditor,
         PinList,
         ContextMenu,
+        LocationList,
         Options,
         CardCollapse,
         Card,
@@ -21,7 +22,7 @@ namespace fo76mm::view {
 
     struct BackState {
         bool travel, photoGallery, missions, questPreview, nukeCandidate, searchResults, pinEditor, pinList,
-            contextMenu, options, card, cardExpanded, activityPanel, nukeTargeting;
+            contextMenu, locationList, options, card, cardExpanded, activityPanel, nukeTargeting;
     };
 
     BackTarget NextBack(const BackState& s);

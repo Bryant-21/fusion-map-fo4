@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <chrono>
 #include "map/MapPackLoader.h"
+#include "map/OutdoorDoorPolicy.h"
+#include "map/RouteLink.h"
 #include "map/TravelCost.h"
 #include "fusionframework/TalesMapContract.h"
 
@@ -27,12 +29,15 @@ namespace fo76mm {
         bool OpensPipboy() const { return opensPipboy_; }
         // Map Options -> M opens: the game's own Pip-Boy, on its MAP page.
         bool OpensStandardPipboy() const { return opensStandardPipboy_; }
+        // Map Options -> Pip-Boy map: Hold.
+        bool GlanceHold() const { return glanceHold_; }
         // The Pip-Boy's MAP tab shows the same map; its UI requests count as an open map until the Pip-Boy closes.
         bool PreparePipboyMap();
         void ClosePipboyMap();
         void RefreshSettings();
         void UpdateHudMap(bool refreshWorld = false);
         void ToggleInteriorMap();
+        void StepFloor(const std::string& step);
 
         void Toggle();
         void Close();
@@ -63,6 +68,14 @@ namespace fo76mm {
         void EndRespawnSelection(std::uint32_t sequence);
         void Respawn(const std::string& request);   // UI: {"op":"select","id":N} or {"op":"cancel"}
 
+        void BeginDestinationPick(std::uint32_t sequence, const std::string& title, const std::string& label,
+                                  routes::ReplyFn reply);
+        void WithdrawDestinationPick(std::uint32_t sequence);
+        // UI: {"op":"confirm","world":"<pack id>","px":f,"py":f[,"marker":"<location marker id>"]} or {"op":"cancel"}
+        void DestinationPick(const std::string& request);
+        // Any thread.
+        static void RequestLiveMarkers();
+
         // Gated on discovery unless ftAll; `interior` travels to the marker's linked interior arrival point.
         // Marshals to the game thread.
         void Travel(std::uint32_t objid, bool ftAll, const std::string& expectedWorld, bool interior,
@@ -73,6 +86,7 @@ namespace fo76mm {
         void ClearWaypoint();
         void EditPin(const std::string& json);
         void SetMapPreferences(const std::string& json);
+        void ToggleMinimap();
         void SampleTrail();
         void ClearTrail(const std::string& json);
 
@@ -87,9 +101,16 @@ namespace fo76mm {
         static MapBridge& HudBridge();
         bool hud_ = false, interiorView_ = false;
         std::uint32_t interiorCell_ = 0;
+        std::vector<float> floorCuts_;
+        std::string lastFloors_;
         MapPack interiorPack_;
         std::chrono::steady_clock::time_point nextHudActors_, nextHudQuests_;
+        // The minimap's sight filter: by actor form id, whether the player could see it and when that was checked.
+        std::unordered_map<std::uint32_t, std::pair<bool, std::chrono::steady_clock::time_point>> sight_;
         nlohmann::json InteriorMarkers();
+        nlohmann::json OutdoorDoors(double radius, const nlohmann::json& markers);
+        outdoor_door::Inputs doorInputs_;
+        std::vector<std::pair<outdoor_door::Door, nlohmann::json>> doors_;
         void Open();
         bool Active() const { return open_ || pipboy_; }
         // Closes whichever map is showing before the game takes over (travel, missions, photo mode).
@@ -103,14 +124,19 @@ namespace fo76mm {
         void PushConfig();
         void PushDiscovery();
         void PushWaypoint();
+        // Indoors: the floor a marker at that height is on, for dimming the other floors'.
+        void TagFloor(nlohmann::json& marker, float z) const;
         void PushPins();
         void PushTrail();
         void PushFog();
+        void PushEnemyLevels();
         void PushMapPreferences();
         void PushNukeTargeting();
         RE::TESWorldSpace* NukeSelectionWorld() const;
         void PushMapOverlays();
+        void PushLiveMarkers();
         nlohmann::json EnumerateActivities(nlohmann::json& markers);
+        void AppendPowerArmor(nlohmann::json& markers);
         nlohmann::json AppendObjectiveAreas(nlohmann::json& entries, nlohmann::json& markers);
         nlohmann::json EnumerateNearbyActors();
 
@@ -126,7 +152,7 @@ namespace fo76mm {
         void WorldToPx(double wx, double wy, double& px, double& py) const;
         void PxToWorld(double px, double py, double& wx, double& wy) const;
 
-        bool            open_{false};
+        std::atomic_bool open_{false};
         bool            pipboy_{false};
         const MapPack*  trailWorld_{nullptr};
         const MapPack*  fogWorld_{nullptr};
@@ -143,12 +169,21 @@ namespace fo76mm {
         maptf::Affine   affine_{};  // unused for Survey
         bool            surveyActive_{false};
         std::string     lastActivities_;
+        std::string     lastActors_;
+        struct DiscoveryRow {
+            std::uint32_t id;
+            int state, cleared;  // cleared -1: not a clearable location
+            bool operator==(const DiscoveryRow&) const = default;
+        };
+        std::vector<DiscoveryRow> lastDiscovery_;
         std::set<std::uint32_t> activityQuests_;
         std::unordered_map<std::uint32_t, std::string> nukeMapData_;
         std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::string>> eventMapData_;
+        std::string enemyLevels_{"off"};
         bool paidTravel_{false};
         bool opensPipboy_{false};
         bool opensStandardPipboy_{false};
+        bool glanceHold_{false};
         bool pausesGame_{true};
         std::uint64_t travelSession_{};
         travel_cost::Confirmation travelConfirmation_;
@@ -156,5 +191,11 @@ namespace fo76mm {
         std::uint32_t respawnSequence_{0};
         fusionframework::tales_map::ReplyFn respawnReply_{nullptr};
         void ReplyRespawn(const char* op, const char* operation, std::optional<std::uint32_t> id = {});
+        routes::PickSession pick_;
+        bool pickOpenedMap_{false};
+        // An empty `picked` answers with a cancel.
+        void EndDestinationPick(const std::string& picked, bool closeMap);
+        // Already drawn as the native location they sit on, so the live list leaves them out.
+        std::set<std::string> mergedDynamic_;
     };
 }

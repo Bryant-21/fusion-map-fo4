@@ -22,6 +22,7 @@
 namespace fo76mm::live {
     namespace {
         constexpr auto kLodTimeout = std::chrono::seconds(3);
+        constexpr auto kExpectTimeout = std::chrono::seconds(1);   // a slower start shows the drawn map meanwhile
 
         struct Pending {
             std::string pack;
@@ -32,6 +33,8 @@ namespace fo76mm::live {
         std::mutex mutex;
         std::shared_ptr<const Lens> current;
         std::optional<Pending> pending;
+        std::string expected;
+        std::chrono::steady_clock::time_point expectedAt;
         std::atomic_bool queued{false};
 
         // BGSTerrainManager's 2D quick cull fans out from the camera at the horizontal FOV. That suits a level camera,
@@ -40,9 +43,15 @@ namespace fo76mm::live {
         std::atomic_bool passQuickCull{false};
         void (*recomputeQuickCull)(RE::BGSTerrainManager*, const RE::NiCamera*) = nullptr;
 
+        // First-person body mods uncull the player's models every frame, even paused, and Main::DrawWorld_PreRender
+        // draws the arms over the map whenever the first-person model is unculled. This runs between the two.
+        std::array<std::atomic<RE::NiAVObject*>, 2> heldPlayer{};
+
         void RecomputeQuickCull(RE::BGSTerrainManager* manager, const RE::NiCamera* camera) {
             recomputeQuickCull(manager, camera);
             if (!passQuickCull) return;
+            for (auto& held : heldPlayer)
+                if (auto* object = held.load()) object->SetAppCulled(true);
             constexpr double kReach = 1e7;   // past any worldspace edge
             const auto& eye = camera->world.translate;
             const auto cull = view::QuickCullPassingAll(eye.x, eye.y, kReach);
@@ -70,6 +79,7 @@ namespace fo76mm::live {
             bool simpleWater = false;
             bool lockedUpdates = false;
             bool previsOff = false;
+            bool imageSpaceModifiers = true;
             float customNear = 0, customFar = 0;
             bool customNearActive = false, customFarActive = false;
         } saved;
@@ -77,6 +87,7 @@ namespace fo76mm::live {
         void Publish(std::shared_ptr<const Lens> lens) {
             std::scoped_lock lock(mutex);
             current = std::move(lens);
+            if (!current || current->ready) expected.clear();
         }
 
         RE::NiNode* CameraRoot() {
@@ -105,7 +116,7 @@ namespace fo76mm::live {
 
         // Terrain LOD chunks that loaded and attached. Offsets of BGSTerrainNode (ChunkHandle 0x08, MapChunkHandle 0x20,
         // pChildren 0x30 of four 0x50-byte nodes, uiNodeState 0x40), BSResource::Entry (Ctrl 0xC, Data 0x20) and
-        // BGSTerrainChunk (bAttached 0x21) match on OG (PDB 1.10.155 types) and AE 1.11.240 (BGSTerrainNode::SetMapMode
+        // BGSTerrainChunk (bAttached 0x21) match on OG and AE 1.11.240 (BGSTerrainNode::SetMapMode
         // disassembly).
         int AttachedChunks(const void* node, std::uint32_t minLevel) {
             int attached = 0;
@@ -233,9 +244,18 @@ namespace fo76mm::live {
             saved.previsOff = true;
         }
 
+        // Main::OnIdle skips OnIdle_UpdateImageSpace only while the game's MapMenu is open. Under this menu it runs every
+        // frame and put the player's active modifiers (hit blur, low health, chems) back over the map's image space,
+        // frozen at their strength while the game is paused, so the map blurred whenever one was running.
+        bool& ImageSpaceModifiersEnabled() {
+            static REL::Relocation<bool*> flag{ids::ImageSpaceModifiersEnabled};
+            return *flag;
+        }
+
         void Exit() {
             if (!liveWorld) return;
             passQuickCull = false;
+            for (auto& held : heldPlayer) held = nullptr;
             RestoreFog();
             static REL::Relocation<void (*)()> undoImmediateTransition{ids::WorldMapUndoImmediateTransition};
             // Undoes the camera-move transition too: LOD, culled cells, sky and weather, image space, water.
@@ -243,6 +263,7 @@ namespace fo76mm::live {
             undoImmediateTransition();
             LockedUpdates() = saved.lockedUpdates;
             SimpleWater() = saved.simpleWater;
+            ImageSpaceModifiersEnabled() = saved.imageSpaceModifiers;
             // PlayerCharacter::UpdateCamera re-checks previs from the player's camera on the next frame.
             if (saved.previsOff) RE::BSPreCulledObjects::SetTempDisabled(false, true);
             if (saved.lockedLOD) LockMapLOD(*saved.lockedLOD);
@@ -318,10 +339,18 @@ namespace fo76mm::live {
             }
             saved.simpleWater = SimpleWater();
             saved.lockedUpdates = LockedUpdates();
+            saved.imageSpaceModifiers = std::exchange(ImageSpaceModifiersEnabled(), false);
+            // The engine keeps every Full LOD reference (large landmarks, always loaded) in the world's sky cell, which
+            // the transition culls with the loaded cells; the map shows them again. Leaving map mode unculls them anyway.
+            std::vector<RE::NiAVObject*> fullLOD;
+            if (auto* sky = world.skyCell; sky && sky->loadedData && sky->loadedData->cell3D)
+                for (auto& child : sky->loadedData->cell3D->children)
+                    if (child && !child->GetAppCulled()) fullLOD.push_back(child.get());
             // Loaded cells culled, previs off, LOD no longer clipped around them, sky in full mode with the current
             // weather (Fallout4.esm leaves World Map Weather empty), sun culled.
             doImmediateTransition();
             doCameraMoveTransition();
+            for (auto* node : fullLOD) node->SetAppCulled(false);
             // The transition switches water to the simple pass, which Fallout 4 runs only inside the local map's own
             // render; on the live map the terrain LOD's water did not show with it. Water draws the normal way instead.
             SimpleWater() = false;
@@ -342,6 +371,8 @@ namespace fo76mm::live {
             if (auto* player = RE::PlayerCharacter::GetSingleton()) {
                 Cull(player->Get3D(false));
                 Cull(player->firstPerson3D.get());
+                heldPlayer[0] = player->Get3D(false);
+                heldPlayer[1] = player->firstPerson3D.get();
             }
             // The map is see-through now, so the game's HUD would show under it.
             if (auto* hud = HudMovie()) {
@@ -399,11 +430,17 @@ namespace fo76mm::live {
         }
 
         void Tick(const Pending& request) {
-            auto* world = Config().liveMap && !request.pack.empty() && request.pack != failed
+            // Turning Pause game on takes effect through the UI message queue, a frame or more later: the world must
+            // not run a frame in map mode, so map mode waits for the engine's own pause.
+            const auto* ui = RE::UI::GetSingleton();
+            auto* world = Config().liveMap && !request.pack.empty() && request.pack != failed && ui && ui->GameIsPaused()
                 ? MapBridge::Get().LiveWorld(request.pack) : nullptr;
             // Several packs can draw one worldspace; the lens belongs to one of them.
             if (const auto entered = Current(); liveWorld && (world != liveWorld || !entered || entered->pack != request.pack)) Exit();
-            if (!world || (!liveWorld && !Enter(*world, request.pack))) return;
+            if (!world || (!liveWorld && !Enter(*world, request.pack))) {
+                Publish(nullptr);
+                return;
+            }
             const auto lens = Current();
             if (!lens) return;
             KeepPrevisOff();
@@ -446,11 +483,24 @@ namespace fo76mm::live {
         });
     }
 
+    void Expect(const std::string& pack) {
+        if (!Config().liveMap || !MapBridge::Get().LiveWorld(pack)) return;
+        std::scoped_lock lock(mutex);
+        expected = pack;
+        expectedAt = std::chrono::steady_clock::now();
+    }
+
+    bool Expected(const std::string& pack) {
+        std::scoped_lock lock(mutex);
+        return expected == pack && std::chrono::steady_clock::now() - expectedAt < kExpectTimeout;
+    }
+
     void Leave() {
         {
             // A frame drawn just before the close must not take the world back into map mode.
             std::scoped_lock lock(mutex);
             pending.reset();
+            expected.clear();
         }
         Exit();
         refused.clear();

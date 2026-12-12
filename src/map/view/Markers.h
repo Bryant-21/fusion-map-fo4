@@ -22,16 +22,24 @@ namespace fo76mm::view {
         int st = 0;  // live discovery state 0/1/2
         bool ft = true;
         bool disabled = false;
-        std::optional<double> travelMin;
+        std::optional<double> travelMin, distance;  // game minutes; game units from the player
         bool workshop = false, tracked = true, favorite = false;
         std::string interior;  // name of the interior travel point, empty for exterior markers
         std::string favoriteKey, destination, activity, pinCategory;
         std::string locationCategory;
-        bool hostile = false, companion = false, detected = false, dead = false, vendor = false;
+        std::string town;  // set on the one marker that names its town on the far map
+        bool hostile = false, companion = false, pet = false, detected = false, dead = false, vendor = false;
+        bool seen = true;  // an NPC the player has line of sight to; sent only for the minimap's sight filter
+        double deg = 0;  // an NPC's heading, as the player's
         int level = 0, stars = 0;
+        int enemyLevel = 0;  // expected at this location; 0: matches the player
         std::vector<std::size_t> members;  // clusters: indices into the source list
         bool mainQuest = false;
+        int floor = -1;  // of an interior with several; -1 = not known
     };
+
+    // The last-used power armor: always shown, never grouped, filtered or travelled to.
+    inline constexpr std::string_view PowerArmorId = "powerArmor";
 
     struct Layers {
         bool locations = true, quests = true, actors = true, events = true, zones = true;
@@ -49,7 +57,8 @@ namespace fo76mm::view {
         bool showAll = false, nukeTargeting = false, playerWorld = true;
         const std::unordered_map<std::uint32_t, int>* discovery = nullptr;
         std::function<bool(const Marker&)> isSupplyLocation;
-        bool doors = true;
+        bool doors = true, untrackedQuests = true;
+        int floor = -1;  // the interior floor shown; -1 = all
     };
 
     int StateOf(const Marker& m, const VisibilityContext& ctx);
@@ -76,7 +85,8 @@ namespace fo76mm::view {
 
     std::string PinCategoryName(std::string_view category);
     std::string ActorDetails(const Marker& m);
-    std::string TipText(const Marker& m, const VisibilityContext& ctx);  // "\n" separates the two lines
+    struct GameClock;
+    std::string TipText(const Marker& m, const VisibilityContext& ctx, const GameClock& clock);  // "\n" separates the two lines
 
     // Even-odd; a point on an edge counts as inside.
     bool PointInPolygon(const std::vector<std::pair<double, double>>& polygon, double x, double y);

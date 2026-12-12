@@ -93,7 +93,7 @@ namespace fo76mm::ui {
                 ImGui::Dummy({0, 8 * px});
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Ink()), "%s", i18n::Text("Name").c_str());
                 ImGui::PushFont(nullptr, Text(20));
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, kField);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::Fill(kField));
                 ImGui::PushStyleColor(ImGuiCol_Border, theme::Edge());
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10 * px, 10 * px});
@@ -185,6 +185,7 @@ namespace fo76mm::ui {
             return {.travel = s.travel.has_value(), .photoGallery = s.galleryOpen, .missions = !s.missionKind.empty(),
                     .questPreview = card && s.cardPreview, .nukeCandidate = s.nukeCandidate.has_value(), .searchResults = s.resultsOpen,
                     .pinEditor = s.pinEdit.has_value() && !s.options, .pinList = s.pinList, .contextMenu = s.menu.has_value(),
+                    .locationList = s.locationList,
                     .options = s.options || s.trailPanel, .card = card && !s.cardPreview,
                     .cardExpanded = s.expandedQuest, .activityPanel = s.activityPanel && !s.nukeTargeting,
                     .nukeTargeting = s.nukeTargeting};
@@ -206,6 +207,7 @@ namespace fo76mm::ui {
         case BackTarget::PinEditor: s.pinEdit.reset(); break;
         case BackTarget::PinList: s.pinList = false; break;
         case BackTarget::ContextMenu: s.menu.reset(); break;
+        case BackTarget::LocationList: s.locationList = false; break;
         case BackTarget::Options: s.options = s.trailPanel = s.trailPlaying = s.trailReplay = false; break;
         case BackTarget::ActivityPanel: SetActivityPanel(s, false); break;
         case BackTarget::Missions: BackMission(s); break;
@@ -219,7 +221,7 @@ namespace fo76mm::ui {
 
     int OpenOverlays(const UiState& s) {
         const auto b = BackStateOf(s);
-        return int(b.travel) + int(b.questPreview) + int(b.searchResults) + int(b.pinEditor) + int(b.pinList) + int(b.contextMenu) +
+        return int(b.travel) + int(b.questPreview) + int(b.searchResults) + int(b.pinEditor) + int(b.pinList) + int(b.contextMenu) + int(b.locationList) +
                int(b.options) + int(b.card) + int(b.card && b.cardExpanded) + int(b.activityPanel) +
                int(b.nukeCandidate) + int(b.nukeTargeting) + int(b.missions) +
                int(b.photoGallery);

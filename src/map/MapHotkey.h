@@ -2,7 +2,7 @@
 #include "pch.h"
 
 namespace fo76mm {
-    // Sits before vanilla MenuControls and disables the M event so the Pip-Boy does not also open.
+    // Sits before vanilla MenuControls and disables the map key's event so the Pip-Boy does not also open.
     class MapHotkey : public RE::BSInputEventUser {
     public:
         static MapHotkey* GetSingleton();

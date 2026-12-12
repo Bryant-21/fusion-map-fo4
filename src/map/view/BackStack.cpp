@@ -11,6 +11,7 @@ namespace fo76mm::view {
         if (s.pinEditor) return BackTarget::PinEditor;
         if (s.pinList) return BackTarget::PinList;
         if (s.contextMenu) return BackTarget::ContextMenu;
+        if (s.locationList) return BackTarget::LocationList;
         if (s.options) return BackTarget::Options;
         if (s.card) return s.cardExpanded ? BackTarget::CardCollapse : BackTarget::Card;
         if (s.activityPanel) return BackTarget::ActivityPanel;
