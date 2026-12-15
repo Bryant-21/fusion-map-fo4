@@ -4,6 +4,7 @@
 #include "ui/Views.h"
 
 #include "fusionui/GameStyle.h"
+#include "fusionui/Keybindings.h"
 #include "fusionui/Kit.h"
 #include "fusionui/modern/Theme.h"
 #include "fusionui/modern/Widgets.h"
@@ -274,6 +275,7 @@ namespace fo76mm::ui {
         s.travel.reset();
         s.hover.reset();
         Native("fullScreenMapPreferences", nlohmann::json{{"friendly", p.friendly},
+                                                          {"neutral", p.neutral},
                                                           {"enemies", p.enemies},
                                                           {"companions", p.companions},
                                                           {"corpses", p.corpses},
@@ -303,7 +305,7 @@ namespace fo76mm::ui {
                                                           {"minimapBorder", p.minimapBorder},
                                                           {"interiorDoors", p.interiorDoors},
                                                           {"outdoorDoors", p.outdoorDoors}, {"outdoorDoorRange", p.outdoorDoorRange},
-                                                          {"townNames", p.townNames}, {"characterInfo", p.characterInfo},
+                                                          {"townNames", p.townNames}, {"characterInfo", p.characterInfo}, {"worldSwitcher", p.worldSwitcher},
                                                           {"untrackedQuests", p.untrackedQuests},
                                                           {"enemyLevels", p.enemyLevels},
                                                           {"minimapX", p.minimapX}, {"minimapY", p.minimapY},
@@ -367,6 +369,9 @@ namespace fo76mm::ui {
         float ButtonWidth(const char* label) {
             return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2;
         }
+
+        // Their names on the realtime map's pages, and their ids in MapHotkey.cpp.
+        constexpr std::pair<const char*, const char*> kRealtimeKeys[]{{"Keyboard key", "RealtimeMapKey"}, {"Controller button", "RealtimeMap"}};
 
         void SettingHelp(const char* text) {
             if (ImGui::IsItemHovered() || fusionui::kit::ItemNavFocused()) ImGui::SetTooltip("%s", text);
@@ -483,7 +488,7 @@ namespace fo76mm::ui {
         }
 
         void DrawOptionsPanel(UiState& s, const MapState& model, const topo::Terrain* terrain, const std::string& terrainStatus,
-                              const fusionui::FrameContext& f) {
+                              const fusionui::FrameContext& f, bool capturingKey) {
             const OptionsWidgets widgets{false};
             const float px = Px(f);
             const float toolbarTop = f.height - BottomBarHeight();
@@ -495,7 +500,7 @@ namespace fo76mm::ui {
                 ResetAllSettings(config, prefs);
                 configChanged = prefsChanged = true;
             };
-            const bool directionalFocus = GImGui->ActiveId == 0 &&
+            const bool directionalFocus = GImGui->ActiveId == 0 && !capturingKey &&
                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
             const bool moveToCategories = directionalFocus && (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||
                 ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false));
@@ -523,7 +528,8 @@ namespace fo76mm::ui {
                                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                         using Page = UiState::OptionsPage;
                         for (const auto& [label, page] : {std::pair{"Appearance", Page::Appearance}, {"Map layers", Page::Layers},
-                                                         {"Nearby NPCs", Page::Actors}, {"Gameplay", Page::Gameplay}, {"Minimap", Page::Minimap}}) {
+                                                         {"Nearby NPCs", Page::Actors}, {"Gameplay", Page::Gameplay}, {"Minimap", Page::Minimap},
+                                                         {"Realtime Pip-Boy map", Page::Realtime}}) {
                             if (s.focusOptions && s.optionsPage == page) ImGui::SetKeyboardFocusHere();
                             const bool pressed = widgets.Button(i18n::Text(label).c_str(), s.optionsPage == page, px, true, 44 * px,
                                 ImGui::GetContentRegionAvail().x);
@@ -551,7 +557,7 @@ namespace fo76mm::ui {
                                 ImGui::EndPopup();
                             }
                         }
-                        if (f.device == fusionui::Device::Gamepad) {
+                        if (fusionui::kit::ActiveDevice() == FUSIONUI_DEVICE_GAMEPAD) {
                             ImGui::Dummy({0, 16 * px});
                             widgets.Note((i18n::Text("D-pad") + "\n" + i18n::Text("Left: categories") + "\n" + i18n::Text("Right: settings") + "\n" +
                                 i18n::Text("Up / Down: move") + "\n" + i18n::Text("A: select   B: back")).c_str());
@@ -579,31 +585,8 @@ namespace fo76mm::ui {
                                     }
                                 ImGui::EndCombo();
                             }
-                            SettingHelp(i18n::Text("Pip-Boy (realtime) raises your arm and shows the map on the Pip-Boy while you keep moving; in power armor the gauntlet opens with the map floating above it as a hologram. M again lowers it. Pip-Boy (standard) leaves M to the game, which opens the Pip-Boy on its MAP page.").c_str());
-                            ImGui::BeginDisabled(prefs.mOpens != "pipboy");
-                            if (widgets.Toggle(i18n::Text("Hold to show").c_str(), prefs.glanceHold, px)) {
-                                prefs.glanceHold = !prefs.glanceHold;
-                                prefsChanged = true;
-                            }
-                            SettingHelp(i18n::Text("On: the Pip-Boy map stays up only while the map key is held. Off: one press raises it, the next lowers it. Set the key in Fusion Settings -> Keybindings.").c_str());
-                            widgets.SubHeading(i18n::Text("Pip-Boy map zoom").c_str());
-                            ImGui::SetNextItemWidth(-FLT_MIN);
-                            float glanceZoom = static_cast<float>(6144.0 / prefs.glanceRange);
-                            const bool zoomChanged = ImGui::SliderFloat("##glanceZoom", &glanceZoom, 0.375F, 3, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-                            if (zoomChanged) {
-                                prefs.glanceRange = 6144.0 / glanceZoom;
-                                prefsChanged = true;
-                            }
-                            SettingHelp(i18n::Text("How much of the area the Pip-Boy map shows: larger = closer.").c_str());
-                            widgets.SubHeading(i18n::Text("Pip-Boy map style").c_str());
-                            if (LocalStyleSelector("##glanceStyle", prefs.glanceStyle)) prefsChanged = true;
-                            SettingHelp(i18n::Text("Outdoors on the realtime Pip-Boy. Automatic follows the Map Style; the choices are the minimap's.").c_str());
-                            if (widgets.Toggle(i18n::Text("Realistic interiors").c_str(), prefs.glanceRealistic, px)) {
-                                prefs.glanceRealistic = !prefs.glanceRealistic;
-                                prefsChanged = true;
-                            }
-                            ImGui::EndDisabled();
-                            SettingHelp(i18n::Text("Indoors the realtime Pip-Boy map shows the colour render, like the full-screen map's Realistic style. Off: the local-map look.").c_str());
+                            SettingHelp((i18n::Text("Pip-Boy (realtime) raises your arm and shows the map on the Pip-Boy while you keep moving; in power armor the gauntlet opens with the map floating above it as a hologram. M again lowers it. Pip-Boy (standard) leaves M to the game, which opens the Pip-Boy on its MAP page.") + "\n\n" +
+                                i18n::Text("To use both maps, bind Realtime Pip-Boy map too. All map and minimap keys and controller buttons: Fusion Settings > Keybindings > Fusion Map.")).c_str());
                         };
                         switch (s.optionsPage) {
                         case UiState::OptionsPage::Appearance: {
@@ -874,6 +857,11 @@ namespace fo76mm::ui {
                                 prefsChanged = true;
                             }
                             SettingHelp(i18n::Text("Show your level, health and equipped weapon with your carry weight and caps on the full-screen map.").c_str());
+                            if (widgets.Toggle(i18n::Text("Map switcher").c_str(), prefs.worldSwitcher, px)) {
+                                prefs.worldSwitcher = !prefs.worldSwitcher;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("The arrows and the counter beside the map's name that show the maps of other worlds. Off, only the name is left, and LT / RT and the arrow keys stay on this map. Picking a nuke target or a destination still offers them.").c_str());
                             auto& layers = config.layers;
                             bool layersChanged = false;
                             for (const auto& [label, on] : {std::pair<const char*, bool*>{"Locations", &layers.locations},
@@ -950,7 +938,8 @@ namespace fo76mm::ui {
                         }
                         case UiState::OptionsPage::Actors: {
                             widgets.Heading(i18n::Text("Nearby NPCs").c_str());
-                            for (const auto& [label, on] : {std::pair<const char*, bool*>{"Friendly / neutral", &prefs.friendly},
+                            for (const auto& [label, on] : {std::pair<const char*, bool*>{"Friendly", &prefs.friendly},
+                                                            {"Neutral", &prefs.neutral},
                                                             {"Enemies", &prefs.enemies},
                                                             {"Companions", &prefs.companions},
                                                             {"Corpses", &prefs.corpses},
@@ -961,7 +950,7 @@ namespace fo76mm::ui {
                                     prefsChanged = true;
                                 }
                             }
-                            widgets.Note(i18n::Text("Only actors selected by the compass appear. Range and detection follow the game and your compass settings.").c_str());
+                            widgets.Note(i18n::Text("Friendly and neutral NPCs appear when they are near you. Enemies and companions appear when the compass shows them.").c_str());
                             break;
                         }
                         case UiState::OptionsPage::Minimap: {
@@ -1102,6 +1091,39 @@ namespace fo76mm::ui {
                             SettingHelp(i18n::Text("Hide enemies until you are in combat.").c_str());
                             widgets.Note(i18n::Text("A key or controller button that shows or hides the minimap: Fusion Settings > Keybindings > Fusion Map.").c_str());
                             widgets.Note(i18n::Text("The player stays centered. Rendered scenery is fully revealed; outdoors it is limited to loaded cells. Marker layers and compass NPC filters still apply.").c_str());
+                            break;
+                        }
+                        case UiState::OptionsPage::Realtime: {
+                            widgets.Heading(i18n::Text("Realtime Pip-Boy map").c_str());
+                            widgets.Note(i18n::Text("Give it a key or a controller button of its own, or set M opens to Pip-Boy (realtime).").c_str());
+                            const auto keyButton = [&](const char* label) { return widgets.Button(label, false, px); };
+                            for (const auto& [label, id] : kRealtimeKeys) {
+                                widgets.SubHeading(i18n::Text(label).c_str());
+                                s.capturingKey |= fusionui::keys::HotkeyEditor("FusionMap", id, keyButton);
+                            }
+                            ImGui::Spacing();
+                            if (widgets.Toggle(i18n::Text("Hold to show").c_str(), prefs.glanceHold, px)) {
+                                prefs.glanceHold = !prefs.glanceHold;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("On: the Pip-Boy map stays up only while its key is held. Off: one press raises it, the next lowers it.").c_str());
+                            widgets.SubHeading(i18n::Text("Pip-Boy map zoom").c_str());
+                            ImGui::SetNextItemWidth(-FLT_MIN);
+                            float glanceZoom = static_cast<float>(6144.0 / prefs.glanceRange);
+                            const bool zoomChanged = ImGui::SliderFloat("##glanceZoom", &glanceZoom, 0.375F, 3, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                            if (zoomChanged) {
+                                prefs.glanceRange = 6144.0 / glanceZoom;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("How much of the area the Pip-Boy map shows: larger = closer.").c_str());
+                            widgets.SubHeading(i18n::Text("Pip-Boy map style").c_str());
+                            if (LocalStyleSelector("##glanceStyle", prefs.glanceStyle)) prefsChanged = true;
+                            SettingHelp(i18n::Text("Outdoors on the realtime Pip-Boy. Automatic follows the Map Style; the choices are the minimap's.").c_str());
+                            if (widgets.Toggle(i18n::Text("Realistic interiors").c_str(), prefs.glanceRealistic, px)) {
+                                prefs.glanceRealistic = !prefs.glanceRealistic;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("Indoors the realtime Pip-Boy map shows the colour render, like the full-screen map's Realistic style. Off: the local-map look.").c_str());
                             break;
                         }
                         case UiState::OptionsPage::Gameplay: {
@@ -1289,7 +1311,7 @@ namespace fo76mm::ui {
             switch (page) {
             case SettingsPage::General: return i18n::Text("General");
             case SettingsPage::FullMap: return i18n::Text("Full-Screen Map");
-            case SettingsPage::PipboyMap: return i18n::Text("Pip-Boy Map");
+            case SettingsPage::PipboyMap: return i18n::Text("Realtime Pip-Boy map");
             case SettingsPage::Minimap: return i18n::Text("Minimap");
             case SettingsPage::Markers: return i18n::Text("Markers & Icons");
             case SettingsPage::Npcs: return i18n::Text("Nearby NPCs");
@@ -1302,7 +1324,7 @@ namespace fo76mm::ui {
             switch (page) {
             case SettingsPage::General: return i18n::Text("What M opens, the map's interface and the controller.");
             case SettingsPage::FullMap: return i18n::Text("How the full-screen map is drawn and what it shows.");
-            case SettingsPage::PipboyMap: return i18n::Text("The map on your Pip-Boy while you keep moving.");
+            case SettingsPage::PipboyMap: return i18n::Text("The map on your wrist while you keep moving: its keys, zoom and style.");
             case SettingsPage::Minimap: return i18n::Text("The minimap on the HUD: its look, place, zoom and icons.");
             case SettingsPage::Markers: return i18n::Text("Which markers the maps show, and their icons and colors.");
             case SettingsPage::Npcs: return i18n::Text("Which nearby people and creatures the maps show.");
@@ -1431,7 +1453,7 @@ namespace fo76mm::ui {
                 i18n::Text("Pip-Boy (realtime) raises your arm and shows the map on the Pip-Boy while you keep moving; in power armor the gauntlet opens with the map floating above it as a hologram. M again lowers it. Pip-Boy (standard) leaves M to the game, which opens the Pip-Boy on its MAP page."));
             c.prefsChanged |= ToggleRow(i18n::Text("Pause game while map is open"), prefs.pauseGame, defaults.pauseGame,
                 i18n::Text("Turn off for moving enemy icons and live nuke timers. The world keeps running while you use the map."));
-            w::Muted(i18n::Text("The map and minimap keys and controller buttons: Fusion Settings > Keybindings > Fusion Map."));
+            w::Muted(i18n::Text("To use both maps, bind Realtime Pip-Boy map too. All map and minimap keys and controller buttons: Fusion Settings > Keybindings > Fusion Map."));
 
             w::Heading(i18n::Text("Interface"));
             {
@@ -1652,12 +1674,17 @@ namespace fo76mm::ui {
             w::Heading(i18n::Text("On the map"));
             c.prefsChanged |= ToggleRow(i18n::Text("Fog of war"), prefs.fogOfWar, defaults.fogOfWar,
                 i18n::Text("Unexplored terrain is covered. Known locations and quest markers stay visible. Exploration is saved with your character, independently of trails."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Show trail on map"), prefs.showTrail, defaults.showTrail,
+                i18n::Text("The faint line along the path you have walked outdoors, on the full-screen map, the Pip-Boy map and the minimap. Hiding it does not stop the recording."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Record outdoor movement"), prefs.recordTrail, defaults.recordTrail,
+                i18n::Text("Saves the path you walk outdoors with your character. Turning it off keeps what is already recorded."));
             c.prefsChanged |= ToggleRow(i18n::Text("Town names"), prefs.townNames, defaults.townNames,
                 i18n::Text("Fully zoomed out, write the names of shown town and city markers under the region names."));
             c.prefsChanged |= ToggleRow(i18n::Text("Group locations when zoomed out"), prefs.clusters, defaults.clusters);
             c.prefsChanged |= ToggleRow(i18n::Text("Icon legend"), prefs.legend, defaults.legend);
             c.prefsChanged |= ToggleRow(i18n::Text("Character info"), prefs.characterInfo, defaults.characterInfo,
                 i18n::Text("Show your level, health and equipped weapon with your carry weight and caps on the full-screen map."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Map switcher"), prefs.worldSwitcher, defaults.worldSwitcher, i18n::Text("The arrows and the counter beside the map's name that show the maps of other worlds. Off, only the name is left, and LT / RT and the arrow keys stay on this map. Picking a nuke target or a destination still offers them."));
             if (ToggleRow(i18n::Text("Show reputation"), config.showReputation, configDefaults.showReputation)) {
                 c.configChanged = true;
                 PersistSetting("showReputation", config.showReputation);
@@ -1670,11 +1697,15 @@ namespace fo76mm::ui {
         void PipboyMapPage(SettingsPageContext& c) {
             auto& prefs = c.prefs;
             const PreferencesState defaults;
-            if (prefs.mOpens != "pipboy")
-                w::Callout(i18n::Text("These apply when General > M opens is Pip-Boy (realtime)."), w::Tone::Neutral);
-            ImGui::BeginDisabled(prefs.mOpens != "pipboy");
+            w::Callout(i18n::Text("Give it a key or a controller button of its own, or set M opens to Pip-Boy (realtime)."), w::Tone::Neutral);
+            for (const auto& [label, id] : kRealtimeKeys) {
+                const auto name = i18n::Text(label);
+                w::BeginRow(name);
+                c.s.capturingKey |= fusionui::keys::HotkeyEditor("FusionMap", id);
+                w::EndRow(i18n::Text("Raises or lowers the realtime Pip-Boy map, whatever M opens is set to."));
+            }
             c.prefsChanged |= ToggleRow(i18n::Text("Hold to show"), prefs.glanceHold, defaults.glanceHold,
-                i18n::Text("On: the Pip-Boy map stays up only while the map key is held. Off: one press raises it, the next lowers it. Set the key in Fusion Settings -> Keybindings."));
+                i18n::Text("On: the Pip-Boy map stays up only while its key is held. Off: one press raises it, the next lowers it."));
             double zoom = 6144.0 / prefs.glanceRange;
             if (SliderRow(i18n::Text("Pip-Boy map zoom"), zoom, 6144.0 / defaults.glanceRange, 0.375F, 3, "%.2fx",
                           i18n::Text("How much of the area the Pip-Boy map shows: larger = closer."))) {
@@ -1688,7 +1719,6 @@ namespace fo76mm::ui {
                 i18n::Text("Outdoors on the realtime Pip-Boy. Automatic follows the Map Style; the choices are the minimap's."));
             c.prefsChanged |= ToggleRow(i18n::Text("Realistic interiors"), prefs.glanceRealistic, defaults.glanceRealistic,
                 i18n::Text("Indoors the realtime Pip-Boy map shows the colour render, like the full-screen map's Realistic style. Off: the local-map look."));
-            ImGui::EndDisabled();
         }
 
         void MinimapPage(SettingsPageContext& c) {
@@ -2002,14 +2032,15 @@ namespace fo76mm::ui {
             auto& prefs = c.prefs;
             const PreferencesState defaults;
             w::Heading(i18n::Text("Show"));
-            for (const auto& [label, on, fallback] : {std::tuple{i18n::Text("Friendly / neutral"), &prefs.friendly, defaults.friendly},
+            for (const auto& [label, on, fallback] : {std::tuple{i18n::Text("Friendly"), &prefs.friendly, defaults.friendly},
+                                                      {i18n::Text("Neutral"), &prefs.neutral, defaults.neutral},
                                                       {i18n::Text("Enemies"), &prefs.enemies, defaults.enemies},
                                                       {i18n::Text("Companions"), &prefs.companions, defaults.companions},
                                                       {i18n::Text("Corpses"), &prefs.corpses, defaults.corpses},
                                                       {i18n::Text("Vendors"), &prefs.vendors, defaults.vendors},
                                                       {i18n::Text("Legendary only"), &prefs.legendaryOnly, defaults.legendaryOnly}})
                 c.prefsChanged |= ToggleRow(label, *on, fallback);
-            w::Muted(i18n::Text("Only actors selected by the compass appear. Range and detection follow the game and your compass settings."));
+            w::Muted(i18n::Text("Friendly and neutral NPCs appear when they are near you. Enemies and companions appear when the compass shows them."));
         }
 
         void TravelPage(SettingsPageContext& c) {
@@ -2041,9 +2072,9 @@ namespace fo76mm::ui {
                 i18n::Text("Show debug toggles")}},
             {SettingsPage::FullMap, {i18n::Text("Map Style"), i18n::Text("Realistic render size"), i18n::Text("Realistic render"), i18n::Text("CRT"),
                 i18n::Text("Scanlines"), i18n::Text("Curve"), i18n::Text("Flicker"), i18n::Text("Fog of war"), i18n::Text("Town names"),
-                i18n::Text("Group locations when zoomed out"), i18n::Text("Icon legend"), i18n::Text("Character info"), i18n::Text("Show reputation"),
-                i18n::Text("Quest details on marker hover"), i18n::Text("Quest Vault Boys")}},
-            {SettingsPage::PipboyMap, {i18n::Text("Hold to show"), i18n::Text("Pip-Boy map zoom"), i18n::Text("Pip-Boy map style"),
+                i18n::Text("Group locations when zoomed out"), i18n::Text("Icon legend"), i18n::Text("Character info"), i18n::Text("Map switcher"),
+                i18n::Text("Show reputation"), i18n::Text("Quest details on marker hover"), i18n::Text("Quest Vault Boys")}},
+            {SettingsPage::PipboyMap, {i18n::Text("Keyboard key"), i18n::Text("Controller button"), i18n::Text("Hold to show"), i18n::Text("Pip-Boy map zoom"), i18n::Text("Pip-Boy map style"),
                 i18n::Text("Realistic interiors")}},
             {SettingsPage::Minimap, {i18n::Text("Show minimap on HUD"), i18n::Text("Minimap position"), i18n::Text("Minimap style"),
                 i18n::Text("Rendered map style"), i18n::Text("Rotation"), i18n::Text("Shape"), i18n::Text("Border"), i18n::Text("Outdoor zoom (larger = closer)"),
@@ -2058,7 +2089,7 @@ namespace fo76mm::ui {
                 i18n::Text("Location icon color"), i18n::Text("Colorize"), i18n::Text("Colorize colors"), i18n::Text("Colorblind"),
                 i18n::Text("Blue / orange NPC colors"), i18n::Text("Enemy color"), i18n::Text("Friendly / neutral color"), i18n::Text("Companion color"),
                 i18n::Text("Quest color"), i18n::Text("Player color")}},
-            {SettingsPage::Npcs, {i18n::Text("Friendly / neutral"), i18n::Text("Enemies"), i18n::Text("Companions"), i18n::Text("Corpses"),
+            {SettingsPage::Npcs, {i18n::Text("Friendly"), i18n::Text("Neutral"), i18n::Text("Enemies"), i18n::Text("Companions"), i18n::Text("Corpses"),
                 i18n::Text("Vendors"), i18n::Text("Legendary only")}},
             {SettingsPage::Travel, {i18n::Text("Spend caps to fast travel"), i18n::Text("Fast travel from all interiors"),
                 i18n::Text("Fast travel in Survival"), i18n::Text("Workshops")}}};
@@ -2100,7 +2131,7 @@ namespace fo76mm::ui {
             }
         }
         // Shoulder buttons step through the pages, as on Fusion HUD's.
-        if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+        if (!std::exchange(s.capturingKey, false) && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
             const int page = static_cast<int>(s.settingsPage);
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) ShowSettingsPage(s, static_cast<SettingsPage>((page + 1) % kSettingsPageCount));
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false))
@@ -2138,11 +2169,12 @@ namespace fo76mm::ui {
     void DrawOptions(MapClient& client, const fusionui::FrameContext& frame) {
         auto& s = client.State();
         const auto& model = client.Model();
+        const bool capturingKey = std::exchange(s.capturingKey, false);
         if (!s.world || model.nuke->active) return;
         if (model.preferences->legend && !s.options) DrawLegend(s, model, frame);
         if (s.options) {
             const auto* terrain = client.Topography();
-            DrawOptionsPanel(s, model, terrain, client.TerrainStatus(), frame);
+            DrawOptionsPanel(s, model, terrain, client.TerrainStatus(), frame, capturingKey);
         }
         if (s.trailPanel) DrawTrailControls(client, frame);
     }

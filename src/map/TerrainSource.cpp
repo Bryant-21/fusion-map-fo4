@@ -282,15 +282,25 @@ namespace fo76mm::topo {
         try {
             if (!request.bounds.Valid() || request.plugin.empty()) throw std::runtime_error("Map terrain coordinates are unavailable");
             Source source;
+            std::vector<std::string> skipped;
             for (std::size_t i = 0; i < plugins.size(); ++i) {
                 if (stop.stop_requested()) return {};
-                Reader(plugins[i], request, source, stop).Run();
+                try {
+                    Reader(plugins[i], request, source, stop).Run();
+                } catch (const std::exception& error) {
+                    // One damaged plugin costs its own changes, not the map; only the world's own plugin is required.
+                    const auto utf8 = plugins[i].filename().u8string();
+                    const std::string name(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+                    skipped.push_back(name + " (" + error.what() + ")");
+                    if (Lower(name) == Lower(request.plugin)) throw std::runtime_error(skipped.back());
+                }
                 if (progress) *progress = static_cast<int>((i + 1) * 90 / plugins.size());
             }
             if (stop.stop_requested()) return {};
             if (!source.found || !std::isfinite(source.water) || !std::isfinite(source.land))
                 throw std::runtime_error("Worldspace terrain data is unavailable");
             auto result = Rasterize(source, request, stop);
+            result.skipped = std::move(skipped);
             if (progress) *progress = 100;
             return result;
         } catch (const std::exception& error) {

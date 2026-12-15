@@ -3,6 +3,7 @@
 #include "map/InteriorFloors.h"
 #include "map/LocalMapColor.h"
 #include "GameIDs.h"
+#include "fusionui/fo4/MenuRefs.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -77,6 +78,21 @@ namespace fo76mm::interior {
             ID3D11DeviceContext* context_{};
         };
         std::uint64_t (*originalDraw)(RE::Main*, bool) = nullptr;
+        void (*originalWaitForThreads)() = nullptr;
+        bool worldDrawn = false;  // main thread
+
+        // Between frames nobody holds the device context, and overlays drawn at Present may have left it in their own state.
+        class UseRenderer {
+        public:
+            UseRenderer() {
+                RE::BSGraphics::Renderer::GetSingleton()->Lock();
+                static REL::Relocation<void (*)(RE::BSGraphics::Renderer*)> reset{RE::ID::BSGraphics::Renderer::ResetState};
+                reset(RE::BSGraphics::Renderer::GetSingleton());
+            }
+            ~UseRenderer() { RE::BSGraphics::Renderer::GetSingleton()->Unlock(); }
+            UseRenderer(const UseRenderer&) = delete;
+            UseRenderer& operator=(const UseRenderer&) = delete;
+        };
 
         struct LocalCamera : RE::TESCamera {
             RE::NiPoint3 maxExtent, minExtent;
@@ -284,7 +300,7 @@ namespace fo76mm::interior {
             // In workshop mode a BSRenderPass command record was freed between LocalMapRenderer::Render's cull and
             // its replay (ProcessCommandBuffer memcpy CTD). Vanilla never renders the local map there, so keep the
             // last capture until the menu closes.
-            if (const auto* ui = RE::UI::GetSingleton(); ui && ui->GetMenuOpen<RE::WorkshopMenu>()) return;
+            if (fusionui::fo4::menurefs::IsOpen<RE::WorkshopMenu>()) return;
             auto* player = RE::PlayerCharacter::GetSingleton();
             auto* parent = player ? player->GetParentCell() : nullptr;
             const bool exterior = range > 0;
@@ -331,6 +347,7 @@ namespace fo76mm::interior {
             static REL::Relocation<RE::NiTexture* (*)(void*, bool)> render{RE::ID::LocalMapRenderer::Render};
             static REL::Relocation<bool*> fogEnabled{ids::LocalMapFogEnabled};
             auto* targets = RE::BSGraphics::RenderTargetManager::GetSingleton();
+            const UseRenderer useRenderer;
             const KeepSceneTarget keepScene;
             // Keep the albedo target leased for the GPU composition after Render releases its own lease.
             if (realistic) targets->AcquireRenderTarget(22);
@@ -403,18 +420,26 @@ namespace fo76mm::interior {
             }
         }
 
-        // Captures before the world draws, while only the main thread touches the meshes. Later, engine jobs can free and
-        // reuse a render pass mid-capture, which links it twice and hangs the draw list. `background` is the loading
-        // screen, drawn from another thread.
+        // `background` is the loading screen, drawn from another thread.
         std::uint64_t DrawWorldAndUI(RE::Main* main, bool background) {
-            if (!background) Capture();
+            if (!background) worldDrawn = true;
             return originalDraw(main, background);
+        }
+
+        // Until this wait returns, the engine's job thread runs beside the main thread, the drawing of the world included.
+        // Its cleanup jobs free render passes, and one freed and reused mid-capture crashes or hangs the map's draw list.
+        // From here to the next frame's jobs only the main thread touches the meshes.
+        void WaitForThreads() {
+            originalWaitForThreads();
+            if (std::exchange(worldDrawn, false)) Capture();
         }
     }
 
     void Install() {
         fusionframework::hooks::Install({RE::ID::Main::DrawWorld_And_UI, reinterpret_cast<void*>(&DrawWorldAndUI),
             reinterpret_cast<void**>(&originalDraw)}, "local map captures");
+        fusionframework::hooks::Install({ids::JobListWaitForThreads, reinterpret_cast<void*>(&WaitForThreads),
+            reinterpret_cast<void**>(&originalWaitForThreads)}, "local map captures");
         fusionframework::hooks::Install({ids::LocalMapAccumulateCell, reinterpret_cast<void*>(&AccumulateMapCell),
             reinterpret_cast<void**>(&originalAccumulateCell)}, "local map objects");
     }

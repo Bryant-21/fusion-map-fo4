@@ -19,6 +19,9 @@ namespace fo76mm::view::quests {
         return questType == 1 ? "main" : questType == 6 ? "misc" : "side";
     }
 
+    // The Pip-Boy shows a Miscellaneous quest by its objectives; its own name is often an untranslated working title.
+    constexpr bool ShowsName(int questType, bool claimed) { return claimed || questType != 6; }
+
     inline bool InTab(std::string_view tab, std::string_view category) { return tab == "all" || tab == category; }
 
     inline std::string_view NextSort(std::string_view sort) {

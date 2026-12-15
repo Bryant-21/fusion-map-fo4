@@ -78,7 +78,7 @@ namespace fo76mm::view {
             const auto& f = ctx.actors;
             if (m.dead) return ctx.layers.actors && ctx.playerWorld && f.corpses && (!f.legendaryOnly || m.stars > 0);
             return ctx.layers.actors && ctx.playerWorld &&
-                   ((f.vendors && IsFriendlyVendor(m)) || (m.companion ? f.companions : m.hostile ? f.enemies : f.friendly)) &&
+                   ((f.vendors && IsFriendlyVendor(m)) || (m.companion ? f.companions : m.hostile ? f.enemies : m.neutral ? f.neutral : f.friendly)) &&
                    (!f.legendaryOnly || m.stars > 0) &&
                    (!f.detectedOnly || m.detected);
         }
@@ -158,7 +158,7 @@ namespace fo76mm::view {
         std::string text = i18n::Format("Level {}", m.level);
         if (m.dead) text = i18n::Text("Unlooted corpse") + " \xC2\xB7 " + text;
         else text += std::string(" \xC2\xB7 ") + (m.hostile ? i18n::Text("Hostile") : IsFriendlyVendor(m) ? i18n::Text("Vendor") :
-                                                  i18n::Text("Friendly / neutral"));
+                                                  m.neutral ? i18n::Text("Neutral") : i18n::Text("Friendly"));
         if (m.stars > 0) {
             text += " \xC2\xB7 ";
             for (int i = 0; i < m.stars; ++i) text += "\xE2\x98\x85";

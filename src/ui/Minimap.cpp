@@ -72,7 +72,8 @@ namespace fo76mm::ui {
                 state.trailView = {cacheScale, viewport.width / 2 - projection.px * cacheScale,
                     viewport.height / 2 - projection.py * cacheScale};
                 state.trailViewport = viewport;
-                state.trailLines = view::TrailLines(state.trailSelection, state.trailView, viewport);
+                state.trailLines = view::TrailLines(state.trailSelection, 0, static_cast<double>(state.trailSelection.size() - 1),
+                                                    state.trailView, viewport, scale);
                 state.seenTrail = model.trail;
                 state.trailRenderedFrom = 0;
             }
@@ -86,17 +87,24 @@ namespace fo76mm::ui {
                 const double dy = (y - state.trailView.ty) / state.trailView.s - projection.py;
                 return mini::Point{dx * right.x + dy * down.x, dx * right.y + dy * down.y};
             };
-            const auto color = Color(view::QuestPaletteFor(model.preferences->colorblindPalette).bright, 204);
+            std::vector<view::TrailStrip> shown;
             for (const auto& line : state.trailLines) {
-                auto a = screen(line.ax, line.ay), b = screen(line.bx, line.by);
-                if (std::min(a.x, b.x) > radius || std::max(a.x, b.x) < -radius ||
-                    std::min(a.y, b.y) > radius || std::max(a.y, b.y) < -radius) continue;
-                if (!(mini::Contains(a, radius, shape) && mini::Contains(b, radius, shape)) && !mini::ClipLine(a, b, boundary)) continue;
-                const ImVec2 from{center.x + static_cast<float>(a.x), center.y + static_cast<float>(a.y)};
-                const ImVec2 to{center.x + static_cast<float>(b.x), center.y + static_cast<float>(b.y)};
-                list->AddLine(from, to, IM_COL32(12, 16, 18, 210), 4 * scale);
-                list->AddLine(from, to, color, 2 * scale);
+                auto a = screen(line[0].x, line[0].y);
+                bool inside = mini::Contains(a, radius, shape), joined = false;
+                for (std::size_t i = 1; i < line.size(); ++i) {
+                    const auto b = screen(line[i].x, line[i].y);
+                    const bool next = mini::Contains(b, radius, shape);
+                    auto from = a, to = b;
+                    if ((inside && next) || mini::ClipLine(from, to, boundary)) {
+                        if (!joined) shown.push_back({{center.x + from.x, center.y + from.y}});
+                        shown.back().push_back({center.x + to.x, center.y + to.y});
+                        joined = next;
+                    } else joined = false;
+                    a = b;
+                    inside = next;
+                }
             }
+            DrawTrailLine(list, shown, view::QuestPaletteFor(model.preferences->colorblindPalette).bright, scale);
         }
 
         // `angle` turns the arrow clockwise from up, in radians.

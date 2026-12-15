@@ -10,6 +10,8 @@
 #include "fusionframework/InputHandlers.h"
 #include "ui/UiText.h"
 
+#include <chrono>
+
 namespace fo76mm {
     namespace {
         bool HasBlockingMenu() {
@@ -65,8 +67,10 @@ namespace fo76mm {
         // A press of the map button we took from the game: every event of it, up to the release, is ours.
         struct MapPress {
             int key = 0;
+            realtime_pipboy::KeyUse use{};
             bool opened = false;
             bool raisedGlance = false;  // this press raised the realtime Pip-Boy
+            std::chrono::steady_clock::time_point seen{};  // its last event
         } mapPress;
 
         // In fusionui::keys::Hotkey codes.
@@ -84,36 +88,38 @@ namespace fo76mm {
             return (held(VK_SHIFT) ? 1 : 0) | (held(VK_CONTROL) ? 2 : 0) | (held(VK_MENU) ? 4 : 0);
         }
 
-        bool Presses(const char* id, int key) {
-            const auto [bound, modifiers] = fusionui::keys::CurrentHotkey("FusionMap", id);
-            // A key bound without modifiers still works with Shift held, so the map opens while sprinting.
-            return bound && key == bound && (!modifiers || modifiers == HeldModifiers());
+        realtime_pipboy::Chord Bound(const char* id) {
+            const auto [key, modifiers] = fusionui::keys::CurrentHotkey("FusionMap", id);
+            return {key, modifiers};
         }
 
         bool TakesMapPress(const RE::ButtonEvent& e) {
+            using namespace realtime_pipboy;
             const int key = KeyOf(e);
             if (e.QJustPressed()) {
-                const bool pad = Presses("OpenMap", key);
-                // Standard mode leaves the keyboard key to the game, which opens the Pip-Boy on its MAP page.
-                const bool keyboard = !pad && Presses("OpenMapKey", key) && !MapBridge::Get().OpensStandardPipboy();
-                const char* why = (pad || keyboard) && !realtime_pipboy::Raised() ? WhyMapCantOpen() : nullptr;
+                const auto mapKey = Bound("OpenMapKey");
+                // Standard mode leaves the keyboard key to the game, which ignores it while the arm is up: there it lowers the arm.
+                const bool standard = MapBridge::Get().OpensStandardPipboy();
+                const auto bound = KeyFor({key, HeldModifiers()}, {Bound("OpenMap"), standard ? Chord{} : mapKey},
+                                          {Bound("RealtimeMap"), Bound("RealtimeMapKey"), standard && Raised() ? mapKey : Chord{}});
+                const char* why = bound == MapKey::None ? nullptr : WhyMapCantOpen();
+                const auto use = UseFor(bound, MapBridge::Get().OpensPipboy(), Raised(), !why);
                 // Where the map can't open, the button keeps its game action.
-                if ((pad || keyboard) && !why) mapPress = {key};
+                if (use != KeyUse::Game) mapPress = {key, use};
                 else if (mapPress.key == key) mapPress = {};
-                if (keyboard && why && !MapBridge::Get().IsOpen()) LogIgnored(why);
+                if (why && use == KeyUse::Game && e.device != RE::INPUT_DEVICE::kGamepad && !MapBridge::Get().IsOpen()) LogIgnored(why);
             }
             return key && mapPress.key == key;
         }
 
-        // Map Options -> Pip-Boy map: Hold. The glance is up only while the map key is.
-        bool HoldsGlance() { return MapBridge::Get().OpensPipboy() && MapBridge::Get().GlanceHold(); }
-
-        void OpenMap(const RE::ButtonEvent& e) {
-            if (realtime_pipboy::Raised()) {
+        void OpenMap(const RE::ButtonEvent& e, realtime_pipboy::KeyUse use) {
+            const bool arm = use == realtime_pipboy::KeyUse::Arm;
+            if (arm && realtime_pipboy::Raised()) {
                 realtime_pipboy::HandleMapKey();
                 return;
             }
-            if (!CanOpenMap() || realtime_pipboy::HandleMapKey()) return;
+            if (!CanOpenMap() || (arm && realtime_pipboy::HandleMapKey())) return;
+            realtime_pipboy::Reset();
             MapBridge::Get().Input(e.device == RE::INPUT_DEVICE::kGamepad ? "device" : "keyboard");
             MapBridge::Get().Toggle();
         }
@@ -121,13 +127,14 @@ namespace fo76mm {
         void OpenOnce(const RE::ButtonEvent& e) {
             const bool wasRaised = realtime_pipboy::Raised();
             mapPress.opened = true;
-            OpenMap(e);
+            OpenMap(e, mapPress.use);
             mapPress.raisedGlance = !wasRaised && realtime_pipboy::Raised();
         }
 
         void OnMapPress(const RE::ButtonEvent& e) {
             const int key = KeyOf(e);
-            const bool hold = HoldsGlance();
+            // Map Options -> Hold to show: the arm is up only while the key is.
+            const bool hold = mapPress.use == realtime_pipboy::KeyUse::Arm && MapBridge::Get().GlanceHold();
             if (e.value == 0.0F) {
                 const auto press = std::exchange(mapPress, {});
                 if (press.opened) {
@@ -135,13 +142,15 @@ namespace fo76mm {
                 } else if (key == kStart) {
                     // The pause menu vanilla would have opened on the press.
                     if (auto* queue = RE::UIMessageQueue::GetSingleton()) queue->AddMessage("PauseMenu", RE::UI_MESSAGE_TYPE::kShow);
-                } else {
+                } else if (!hold) {
                     // On the release, so nothing of this press is left to reach the open map or the game.
-                    OpenMap(e);
+                    OpenMap(e, press.use);
                 }
                 return;
             }
-            if (mapPress.opened) return;
+            mapPress.seen = std::chrono::steady_clock::now();
+            // Pressed again while the arm goes down: it comes back up once it is down.
+            if (mapPress.opened || (hold && realtime_pipboy::Lowering())) return;
             // The glance takes no input, so in hold mode it can come up on the press itself.
             if (key == kStart ? e.QHeldDownSecs() >= kStartHoldSecs : e.device == RE::INPUT_DEVICE::kKeyboard || hold) OpenOnce(e);
         }
@@ -150,6 +159,11 @@ namespace fo76mm {
     MapHotkey* MapHotkey::GetSingleton() {
         static MapHotkey instance;
         return &instance;
+    }
+
+    bool MapHotkey::HoldLost() {
+        // A held button reports every frame.
+        return mapPress.raisedGlance && MapBridge::Get().GlanceHold() && std::chrono::steady_clock::now() - mapPress.seen > std::chrono::milliseconds(500);
     }
 
     void MapHotkey::Register() {
@@ -169,7 +183,7 @@ namespace fo76mm {
             });
             fusionui::keys::RegisterHandledHotkey("FusionMap", "Fusion Map", {"OpenMapKey", i18n::Text("Open map"), kM},
                 [](fusionui::keys::Binding& binding) {
-                    binding.trigger = HoldsGlance() ? "hold" : "press";
+                    binding.trigger = MapBridge::Get().OpensPipboy() && MapBridge::Get().GlanceHold() ? "hold" : "press";
                     binding.contexts = {"Gameplay"};
                     binding.conditions = i18n::Text("Full screen, Pip-Boy (realtime) or the standard Pip-Boy, per Map Options -> M opens. Eligible map pack; no text entry or blocking menus.");
                 });
@@ -181,6 +195,12 @@ namespace fo76mm {
                         i18n::Text("Full screen or Pip-Boy (realtime), per Map Options -> M opens (full screen when M opens the standard Pip-Boy). Short Start opens Pause on release.") :
                         i18n::Text("Opens the map instead of its normal action, wherever the map can open.");
                 });
+            const auto describeRealtime = [](fusionui::keys::Binding& binding) {
+                binding.trigger = binding.key == kStart ? "hold 1s" : MapBridge::Get().GlanceHold() ? "hold" : "press";
+                binding.conditions = i18n::Text("Raises or lowers the realtime Pip-Boy map, whatever M opens is set to.");
+            };
+            fusionui::keys::RegisterHandledHotkey("FusionMap", "Fusion Map", {"RealtimeMapKey", i18n::Text("Realtime Pip-Boy map")}, describeRealtime);
+            fusionui::keys::RegisterHandledHotkey("FusionMap", "Fusion Map", {"RealtimeMap", i18n::Text("Realtime Pip-Boy map (controller)")}, describeRealtime);
             fusionui::keys::RegisterHotkey("FusionMap", "Fusion Map", {"Minimap", i18n::Text("Show or hide minimap")},
                 [] { MapBridge::Get().ToggleMinimap(); });
         }

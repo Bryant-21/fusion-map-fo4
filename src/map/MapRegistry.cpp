@@ -30,10 +30,13 @@ namespace fo76mm {
             const auto path = MapPackLoader::GameTexturePath(icon ? icon : "");
             if (path.empty()) return std::nullopt;
             int w = 0, h = 0;
-            if (!imgsize::ReadDdsHeader(gamefiles::Read(path, 128), w, h) &&
-                !imgsize::ReadDdsHeader(gamefiles::ReadArchived(path, 128), w, h)) {
-                spdlog::warn("MapRegistry: {} map image {} is missing or not a DDS", world->editorID.c_str(), path);
-                return std::nullopt;
+            if (const auto found = gamefiles::Read(path, 128); !imgsize::ReadDdsHeader(found, w, h)) {
+                const auto archived = gamefiles::ReadArchived(path, 128);
+                if (!imgsize::ReadDdsHeader(archived, w, h)) {
+                    spdlog::warn("MapRegistry: {} map image {} is missing or not a DDS (read {} bytes, {} from the archives)",
+                                 world->editorID.c_str(), path, found.size(), archived.size());
+                    return std::nullopt;
+                }
             }
             return MapPackLoader::WorldImage{std::string(MapPackLoader::kGameFilePrefix) + path, w, h};
         }

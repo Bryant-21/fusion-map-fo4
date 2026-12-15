@@ -57,6 +57,15 @@ namespace fo76mm::ui {
         }
     }
 
+    void DrawTrailLine(ImDrawList* list, const std::vector<view::TrailStrip>& strips, view::Rgb color, float scale) {
+        // Every outline first: one drawn later would cut across the lines it meets.
+        for (const auto [ink, width] : {std::pair{IM_COL32(12, 16, 18, 110), 4.0F}, std::pair{IM_COL32(color.r, color.g, color.b, 150), 2.0F}})
+            for (const auto& strip : strips) {
+                for (const auto& p : strip) list->PathLineTo({static_cast<float>(p.x), static_cast<float>(p.y)});
+                list->PathStroke(ink, ImDrawFlags_None, width * scale);
+            }
+    }
+
     void DrawTrailControls(MapClient& client, const fusionui::FrameContext& frame) {
         auto& s = client.State();
         const auto& model = client.Model();

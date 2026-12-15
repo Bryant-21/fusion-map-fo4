@@ -11,4 +11,13 @@ namespace fo76mm::nearby_actor {
         }
         return tagged ? 1 : 0;
     }
+
+    enum class Relation { Enemy, Neutral, Friendly };
+
+    // `reaction` is the engine's FIGHT_REACTION: neutral 0, enemy 1, ally 2, friend 3.
+    inline Relation RelationOf(bool hostile, bool teammate, int reaction) {
+        if (hostile) return Relation::Enemy;
+        if (teammate || reaction == 2 || reaction == 3) return Relation::Friendly;
+        return reaction == 1 ? Relation::Enemy : Relation::Neutral;
+    }
 }

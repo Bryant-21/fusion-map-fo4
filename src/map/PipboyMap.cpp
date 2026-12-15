@@ -187,6 +187,7 @@ namespace fo76mm::pipboy {
                 typing_ = published.typing;
                 back_ = published.back;
                 navigating_ = published.navigating;
+                binding_ = published.binding;
 
                 frame.context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, previous, depth.Get());
                 for (auto* previousView : previous) if (previousView) previousView->Release();
@@ -247,7 +248,7 @@ namespace fo76mm::pipboy {
                     const auto code = static_cast<std::uint32_t>(event->idCode);
                     const auto device = Device(event->device.get());
                     const auto route = pipboy_input::RouteButton(PolicyDevice(device), code, event->value > 0.0F, map_.CursorOnMap(),
-                                                                 {map_.typing_, map_.back_, map_.navigating_});
+                                                                 {map_.typing_, map_.back_, map_.navigating_, map_.binding_});
                     if (route.forward) map_.Feed({fusionui::core::RawKind::Button, device, code, event->value, event->heldDownSecs, 0, 0, 0});
                     if (route.consume) const_cast<RE::ButtonEvent*>(event)->disabled = true;
                 }
@@ -399,7 +400,7 @@ namespace fo76mm::pipboy {
             std::vector<FUSIONUI_Event> pending_;
             float cursorX_{-1}, cursorY_{-1};
             std::uint32_t device_{FUSIONUI_DEVICE_KEYBOARD_MOUSE};
-            std::atomic<bool> active_{}, typing_{}, back_{}, navigating_{}, toggleSupplyLines_{};
+            std::atomic<bool> active_{}, typing_{}, back_{}, navigating_{}, binding_{}, toggleSupplyLines_{};
         };
 
         REL::Relocation<void (*)(RE::PipboyMapMenu*)> updateData;

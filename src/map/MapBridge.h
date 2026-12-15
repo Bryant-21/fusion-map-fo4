@@ -107,6 +107,13 @@ namespace fo76mm {
         std::chrono::steady_clock::time_point nextHudActors_, nextHudQuests_;
         // The minimap's sight filter: by actor form id, whether the player could see it and when that was checked.
         std::unordered_map<std::uint32_t, std::pair<bool, std::chrono::steady_clock::time_point>> sight_;
+        // What the engine's faction calls said about an actor, by form id, kept briefly: each call walks factions.
+        struct ActorFacts {
+            bool hostile = false, vendor = false;
+            int reaction = 0;
+            std::chrono::steady_clock::time_point until;
+        };
+        std::unordered_map<std::uint32_t, ActorFacts> actorFacts_;
         nlohmann::json InteriorMarkers();
         nlohmann::json OutdoorDoors(double radius, const nlohmann::json& markers);
         outdoor_door::Inputs doorInputs_;

@@ -11,6 +11,7 @@ namespace fo76mm::pipboy_input {
         bool typing = false;      // a text field takes every key
         bool back = false;        // B / Esc close a panel
         bool navigating = false;  // D-pad / arrows walk a panel
+        bool binding = false;     // a key button takes the next press, whatever it is
     };
 
     struct Route {
@@ -20,6 +21,7 @@ namespace fo76mm::pipboy_input {
 
     // `code`: FO4 ButtonEvent idCode (Win32 virtual key, mouse button, XInput button bit).
     inline Route RouteButton(Device device, std::uint32_t code, bool pressed, bool cursorOnMap, MapWants wants) {
+        if (wants.binding && pressed && device != Device::Mouse) return {.forward = true, .consume = true};
         Route route;
         switch (device) {
         case Device::Keyboard:

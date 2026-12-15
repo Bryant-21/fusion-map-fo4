@@ -7,6 +7,8 @@ namespace fo76mm {
     public:
         static MapHotkey* GetSingleton();
         static void Register();
+        // Hold to show: the press that raised the arm ended without a release, which losing the window's focus does.
+        static bool HoldLost();
 
         bool ShouldHandleEvent(const RE::InputEvent* a_event) override;
         void OnButtonEvent(const RE::ButtonEvent* a_event) override;

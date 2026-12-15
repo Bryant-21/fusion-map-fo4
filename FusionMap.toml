@@ -7,6 +7,7 @@ Enabled = true
 # for the full-screen map, "pipboy" to raise the arm and show the map on the Pip-Boy while the game keeps running (in
 # power armor, the open gauntlet with the map floating above the palm), "standard" to leave M to the game's own Pip-Boy
 # map key (the controller button still opens the full-screen map). Map Options -> Gameplay overrides this.
+# The realtime map can also have a key of its own: Realtime Pip-Boy map in Fusion Settings -> Keybindings.
 MOpens = "fullscreen"
 
 [Debug]

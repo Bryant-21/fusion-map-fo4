@@ -15,6 +15,9 @@ namespace fo76mm::ids {
     // LocalMapRenderer::Render's per-cell `AccumulateSceneFunctor::operator()` (land, statics, portals, multibounds).
     // OG 1.10.163 1DF940, NG 1.11.221 372BF0.
     inline constexpr REL::VariantID LocalMapAccumulateCell{63649, 2194693};
+    // JobListManager::WaitForThreads(): Main::OnIdle, its only caller, waits here after Main::Swap for the frame's job thread.
+    // OG 1.10.163 CBCFA0, AE 1.11.240 BD51C0.
+    inline constexpr REL::VariantID JobListWaitForThreads{790315, 2227538};
     inline constexpr REL::VariantID HUDDataModelSingleton{910584, 2694613, 4801904};
     inline constexpr REL::VariantID NiTextureCreateEmpty{1255534, 2270138};
     inline constexpr REL::VariantID RendererCreateEmptyTexture{1024513, 2276912};
@@ -36,6 +39,8 @@ namespace fo76mm::ids {
     inline constexpr REL::VariantID MapMarkerGetTrackingRef{616987, 2222688};
     // TESQuestTarget::REF_DATA::GetReference(ObjectRefHandle* out, allowPickUpActor). OG 1.10.163 5FAF50, AE 1.11.240 6841B0.
     inline constexpr REL::VariantID QuestTargetGetReference{1237673, 2208083};
+    // Actor::GetFactionFightReaction(Actor*) -> FIGHT_REACTION. OG 1.10.163 DA2FB0, AE 1.11.240 C8E360 (same body in both).
+    inline constexpr REL::VariantID ActorGetFactionFightReaction{1417088, 2230089};
     // Actor::GetWalkSpeed. OG 1.10.163 D97B30, AE 1.11.240 C82CF0.
     inline constexpr REL::VariantID ActorGetWalkSpeed{108143, 2230019};
     // The door search PlayerCharacter::HandlePositionPlayerRequest times a fast travel with: Pathing's instance,
@@ -57,6 +62,12 @@ namespace fo76mm::ids {
     inline constexpr REL::VariantID WorldMapUndoImmediateTransition{1058505, 2214955};
     inline constexpr REL::VariantID WorldMapDetermineMapWorld{392016, 2214960};
     inline constexpr REL::VariantID WorldMapInMapMode{1289129, 4801013};
+    // IAnimationGraphManagerHolder::UpdateAnimationGraphManager(this, const BSAnimationUpdateData&) -> updated.
+    // OG 1.10.163 81CF50, AE 1.11.240 818C80.
+    inline constexpr REL::VariantID UpdateAnimationGraphManager{1492656, 2214536};
+    // Precipitation::FlushAll(this): takes the current and last rain or snow out of the scene and releases them.
+    // OG 1.10.163 649A70, AE 1.11.240 6B81D0.
+    inline constexpr REL::VariantID PrecipitationFlushAll{258883, 2208821};
     // TESImageSpaceModifier::bEnable, read by Main::OnIdle_UpdateImageSpace before applying each active modifier.
     // OG 1.10.163 36E95E8, AE 1.11.240 2EE3F70 (both read at that site).
     inline constexpr REL::VariantID ImageSpaceModifiersEnabled{209788, 2661740};

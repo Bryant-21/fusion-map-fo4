@@ -65,6 +65,7 @@ namespace fo76mm {
             m.tracked = Bool(j, "tracked", true);
             m.mainQuest = Bool(j, "mainQuest", false);
             m.hostile = Bool(j, "hostile", false);
+            m.neutral = Bool(j, "neutral", false);
             m.companion = Bool(j, "companion", false);
             m.pet = Bool(j, "pet", false);
             m.vendor = Bool(j, "vendor", false);
@@ -432,6 +433,7 @@ namespace fo76mm {
             p->survivalFastTravel = Bool(j, "survivalFastTravel", p->survivalFastTravel);
             p->arrowQuestNames = Bool(j, "arrowQuestNames", p->arrowQuestNames);
             const auto normalized = NormalizeMapPreferences(j);
+            p->neutral = normalized["neutral"];
             p->minimap = normalized["minimap"];
             p->minimapRealistic = normalized["minimapRealistic"];
             p->minimapShape = normalized["minimapShape"];
@@ -445,6 +447,7 @@ namespace fo76mm {
             p->untrackedQuests = normalized["untrackedQuests"];
             p->enemyLevels = normalized["enemyLevels"];
             p->characterInfo = normalized["characterInfo"];
+            p->worldSwitcher = normalized["worldSwitcher"];
             p->minimapX = normalized["minimapX"];
             p->minimapY = normalized["minimapY"];
             p->minimapSize = normalized["minimapSize"];

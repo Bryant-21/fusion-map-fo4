@@ -5,6 +5,7 @@
 #include "GameIDs.h"
 #include "map/MapBridge.h"
 #include "fusionui/Tasks.h"
+#include "fusionui/fo4/MenuRefs.h"
 
 #include <algorithm>
 #include <array>
@@ -96,8 +97,7 @@ namespace fo76mm::live {
         }
 
         Scaleform::GFx::Movie* HudMovie() {
-            auto* ui = RE::UI::GetSingleton();
-            const auto hud = ui ? ui->GetMenu<RE::HUDMenu>() : nullptr;
+            const auto hud = fusionui::fo4::menurefs::Get<RE::HUDMenu>();
             return hud ? hud->uiMovie.get() : nullptr;
         }
 
@@ -258,6 +258,11 @@ namespace fo76mm::live {
             for (auto& held : heldPlayer) held = nullptr;
             RestoreFog();
             static REL::Relocation<void (*)()> undoImmediateTransition{ids::WorldMapUndoImmediateTransition};
+            static REL::Relocation<bool*> inMapMode{ids::WorldMapInMapMode};
+            static REL::Relocation<void (*)(RE::Precipitation*)> flushPrecipitation{ids::PrecipitationFlushAll};
+            // The undo restores the weather by creating its rain anew over the pointers to the rain already falling, which
+            // stayed in the scene with nothing left to move or remove it: frozen streaks in front of the camera.
+            if (auto* sky = RE::Sky::GetSingleton(); sky && sky->precip && *inMapMode) flushPrecipitation(sky->precip);
             // Undoes the camera-move transition too: LOD, culled cells, sky and weather, image space, water.
             // It does nothing unless bInMapMode is set.
             undoImmediateTransition();

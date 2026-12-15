@@ -85,7 +85,7 @@ namespace fo76mm {
     }
 
     struct PreferencesState {
-        bool friendly = true, enemies = true, companions = true, corpses = true, vendors = true, legendaryOnly = false, detectedOnly = false,
+        bool friendly = true, neutral = true, enemies = true, companions = true, corpses = true, vendors = true, legendaryOnly = false, detectedOnly = false,
              alternateColors = false, clusters = true, legend = false, questMarkerPreview = true, paidTravel = false,
              travelFromAllInteriors = false, survivalFastTravel = false, arrowQuestNames = false;
         double actorRadius = 8192, textScale = 1.0, interfaceScale = 1.0;
@@ -100,6 +100,7 @@ namespace fo76mm {
         int realisticSize = 8192;  // pixels along a side of the Realistic render
         bool pauseGame = true, recordTrail = true, showTrail = true, fogOfWar = false;
         bool trailAllSessions = false, showSupplyLines = true, interiorDoors = false, outdoorDoors = false, townNames = false, characterInfo = false;
+        bool worldSwitcher = true;  // the full-screen map's arrows and counter for other worlds' maps
         bool untrackedQuests = true;
         std::string enemyLevels = "off";  // "off", "tooltips" or "map" (tooltips too)
         double outdoorDoorRange = 4096;  // game units

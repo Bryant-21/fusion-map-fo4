@@ -97,6 +97,7 @@ namespace fo76mm::ui {
             const float px = Px(f);
             const auto& fonts = theme::Fonts();
             const auto& maps = s.world->availableMaps;
+            const bool switcher = WorldSwitcherShown(model);
             const bool canCycle = maps.size() >= 2 && !s.nukeCandidate;
 
             ImGui::SetNextWindowPos({40 * px, 28 * px});
@@ -111,29 +112,33 @@ namespace fo76mm::ui {
                 // A controller shows LT / RT instead of the chevrons, except on the Pip-Boy, which uses LT / RT for
                 // its pages.
                 const bool floors = model.interiorView && model.floors.count > 1;  // the triggers change floor
-                const bool pad = f.device == fusionui::Device::Gamepad && !pipboy && !floors;
+                const bool pad = fusionui::kit::ActiveDevice() == FUSIONUI_DEVICE_GAMEPAD && !pipboy && !floors;
                 const auto prevPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly;
                 const auto nextPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly;
-                if (theme::Button(pad ? "##prev" : "\xE2\x80\xB9##prev", arrow, canCycle, prevPad)) CycleWorld(s, model, -1);
+                if (!switcher) ImGui::Dummy({0, arrow.y});
+                else if (theme::Button(pad ? "##prev" : "\xE2\x80\xB9##prev", arrow, canCycle, prevPad)) CycleWorld(s, model, -1);
                 ImGui::PopFont();
-                ImGui::SameLine();
+                ImGui::SameLine(0, switcher ? -1.0F : 0.0F);
                 ImGui::PushFont(fonts.bold, Text(30));
                 // The slots are as wide as their widest possible text, so cycling never moves the arrows or the box edge.
                 const float titleWidth = ImGui::CalcTextSize(s.world->title.c_str()).x;
                 float titleSlot = titleWidth;
-                for (const auto& map : maps) titleSlot = std::max(titleSlot, ImGui::CalcTextSize(map.title.c_str()).x);
+                if (switcher)
+                    for (const auto& map : maps) titleSlot = std::max(titleSlot, ImGui::CalcTextSize(map.title.c_str()).x);
                 titleSlot = std::ceil(titleSlot);
                 const float titleX = ImGui::GetCursorPosX();
                 ImGui::SetCursorPosX(titleX + std::floor((titleSlot - titleWidth) / 2));
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (arrow.y - ImGui::GetTextLineHeight()) / 2);
                 ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(fusionui::kit::Accent()), "%s", theme::Caption(s.world->title).c_str());
                 ImGui::PopFont();
-                ImGui::SameLine(titleX + titleSlot + ImGui::GetStyle().ItemSpacing.x);
-                ImGui::SetCursorPosY(6 * px);
-                ImGui::PushFont(fonts.bold, Text(26));
-                if (theme::Button(pad ? "##next" : "\xE2\x80\xBA##next", arrow, canCycle, nextPad)) CycleWorld(s, model, 1);
-                ImGui::PopFont();
-                if (maps.size() > 1) {
+                if (switcher) {
+                    ImGui::SameLine(titleX + titleSlot + ImGui::GetStyle().ItemSpacing.x);
+                    ImGui::SetCursorPosY(6 * px);
+                    ImGui::PushFont(fonts.bold, Text(26));
+                    if (theme::Button(pad ? "##next" : "\xE2\x80\xBA##next", arrow, canCycle, nextPad)) CycleWorld(s, model, 1);
+                    ImGui::PopFont();
+                }
+                if (switcher && maps.size() > 1) {
                     ImGui::SameLine();
                     ImGui::PushFont(fonts.regular, Text(17));
                     float counterSlot = 0;
@@ -475,10 +480,10 @@ namespace fo76mm::ui {
                 const float buttonsRight = ImGui::GetItemRectMax().x;
 
                 using P = fusionui::kit::Prompt;
-                const auto device = static_cast<std::uint32_t>(f.device);
+                const auto device = fusionui::kit::ActiveDevice();
                 ImGui::PushFont(fonts.regular, Text(16) * fit);
                 const ImVec2 anchor{f.width - 40 * px, f.height - (height - ImGui::GetTextLineHeight()) / 2};
-                const bool pad = f.device == fusionui::Device::Gamepad;
+                const bool pad = device == FUSIONUI_DEVICE_GAMEPAD;
                 float promptsWidth = 0;
                 const auto promptBar = [&](std::span<const P> prompts) {
                     fusionui::kit::PromptBar(prompts, device, anchor);
@@ -507,10 +512,10 @@ namespace fo76mm::ui {
                 } else {
                     const auto drag = i18n::Text("Drag"), pan = i18n::Text("Pan"), scroll = i18n::Text("Scroll"),
                                zoom = i18n::Text("Zoom"), maps = i18n::Text("Maps"), back = i18n::Text("Back");
-                    const std::array keyboard{P{fusionui::kit::kNoPad, drag.c_str(), pan.c_str()},
-                                              P{fusionui::kit::kNoPad, scroll.c_str(), zoom.c_str()},
-                                              P{fusionui::kit::kNoPad, "\xE2\x86\x90 \xE2\x86\x92", maps.c_str()},
-                                              P{fusionui::kit::kNoPad, "Esc", back.c_str()}};
+                    std::vector keyboard{P{fusionui::kit::kNoPad, drag.c_str(), pan.c_str()},
+                                         P{fusionui::kit::kNoPad, scroll.c_str(), zoom.c_str()}};
+                    if (WorldSwitcherShown(model)) keyboard.push_back({fusionui::kit::kNoPad, "\xE2\x86\x90 \xE2\x86\x92", maps.c_str()});
+                    keyboard.push_back({fusionui::kit::kNoPad, "Esc", back.c_str()});
                     promptBar(keyboard);
                 }
                 // The row never wraps: on a narrow screen (1280x800, 4:3) it shrinks until the buttons and prompts fit.
@@ -559,8 +564,12 @@ namespace fo76mm::ui {
         if (model.interiorView && model.floors.count > 1) Native("fullScreenMapFloor", step);
     }
 
-    void CycleWorld(const UiState& s, const MapState&, int direction) {
-        if (s.nukeCandidate || s.world->availableMaps.size() < 2) return;
+    bool WorldSwitcherShown(const MapState& model) {
+        return model.preferences->worldSwitcher || model.nuke->active || DestinationPickActive(model);
+    }
+
+    void CycleWorld(const UiState& s, const MapState& model, int direction) {
+        if (!WorldSwitcherShown(model) || s.nukeCandidate || s.world->availableMaps.size() < 2) return;
         Native("fullScreenMapCycleWorld", nlohmann::json{{"direction", direction}, {"world", s.world->id}}.dump());
     }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -11,6 +13,38 @@ namespace fo76mm::realtime_pipboy {
         if (saved.is_object() && saved.contains("mOpens") && saved["mOpens"].is_string() && valid(saved["mOpens"].get<std::string>()))
             return saved["mOpens"];
         return valid(tomlDefault) ? std::string(tomlDefault) : "fullscreen";
+    }
+
+    // A key and the modifiers held with it; key 0 is unbound.
+    struct Chord {
+        int key = 0, modifiers = 0;
+    };
+
+    enum class MapKey { None, Open, Realtime };
+
+    // What a press is bound to. A key bound without modifiers also works with them held, so the map opens while
+    // sprinting, but an exact chord beats it. One chord bound to both is the realtime map, which only the player can bind.
+    inline MapKey KeyFor(Chord pressed, std::initializer_list<Chord> open, std::initializer_list<Chord> realtime) {
+        const auto match = [&](std::initializer_list<Chord> chords) {
+            int best = 0;
+            for (const auto& bound : chords)
+                if (bound.key && bound.key == pressed.key && (!bound.modifiers || bound.modifiers == pressed.modifiers))
+                    best = std::max(best, bound.modifiers ? 2 : 1);
+            return best;
+        };
+        const int opens = match(open), raises = match(realtime);
+        if (!opens && !raises) return MapKey::None;
+        return opens > raises ? MapKey::Open : MapKey::Realtime;
+    }
+
+    // Arm raises or lowers it; FullScreen opens that map, in place of a raised arm; Game leaves the key its game action.
+    enum class KeyUse { Game, Arm, FullScreen };
+
+    inline KeyUse UseFor(MapKey key, bool mOpensPipboy, bool raised, bool mapCanOpen) {
+        if (key == MapKey::None) return KeyUse::Game;
+        const bool arm = key == MapKey::Realtime || mOpensPipboy;
+        if (!mapCanOpen && !(arm && raised)) return KeyUse::Game;
+        return arm ? KeyUse::Arm : KeyUse::FullScreen;
     }
 
     // The Pip-Boy on the arm, or (in power armor) the map over the open gauntlet.
@@ -47,7 +81,7 @@ namespace fo76mm::realtime_pipboy {
 
     enum class Press { Raise, Nothing };
 
-    // M while lowered.
+    // A press for the arm while it is lowered.
     inline Press OnPress(const PlayerState& s) {
         if (Blocked(s, GlanceFor(s)) || s.secondsSincePipboyClosed < kPipboyCloseSettleSecs) return Press::Nothing;
         return Press::Raise;

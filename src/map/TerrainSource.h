@@ -19,6 +19,7 @@ namespace fo76mm::topo {
         std::vector<std::uint8_t> rgba;
         std::size_t tiles = 0;
         std::string error;
+        std::vector<std::string> skipped;  // plugins left out because they could not be read, with the reason
     };
     Raster ReadTerrain(const std::vector<std::filesystem::path>& plugins, const Request& request,
                        std::stop_token stop = {}, std::atomic<int>* progress = nullptr);

@@ -1,7 +1,7 @@
 #ifndef FUSIONMAP_PREVIEW
 #include "pch.h"
-#include "fusionui/Keybindings.h"
 #endif
+#include "fusionui/Keybindings.h"
 #include "fusionui/Kit.h"
 #include "core/PadCursor.h"
 #include "ui/MapClient.h"
@@ -58,7 +58,7 @@ namespace fo76mm::ui {
 
         // A activates a nav-focused item through ImGui; otherwise it clicks at the cursor like the mouse.
         void PadClick(UiState& s) {
-            if (!Pressed(ImGuiKey_GamepadFaceDown) || Navigating()) return;
+            if (!Pressed(ImGuiKey_GamepadFaceDown) || s.capturingKey || Navigating()) return;
             ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
             s.padClick = true;
         }
@@ -105,6 +105,7 @@ namespace fo76mm::ui {
         s.pipboyInput.typing = ImGui::GetIO().WantTextInput;
         s.pipboyInput.back = OpenOverlays(s) > 0 || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         s.pipboyInput.navigating = Navigating();
+        s.pipboyInput.binding = s.capturingKey;
     }
 
     void UpdatePadInput(MapClient& client, const fusionui::FrameContext& frame) {
@@ -153,6 +154,11 @@ namespace fo76mm::ui {
     void HandleShortcuts(MapClient& client, const fusionui::FrameContext& frame, int overlaysBefore) {
         auto& s = client.State();
         const auto& model = client.Model();
+        if (s.capturingKey) {
+            // The captured key may be the map's own: it closes nothing until it was seen up again.
+            s.toggleArmed = s.startArmed = false;
+            return;
+        }
         const bool typing = ImGui::GetIO().WantTextInput;
         // ImGui shows its nav cursor on the very arrow press we read here, so only a walk that was
         // already under way (D-pad, Tab, a focused panel) owns the arrows.

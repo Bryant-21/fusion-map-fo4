@@ -46,6 +46,7 @@
 #include "fusionui/Common.h"
 #include "fusionui/Paths.h"
 #include "fusionui/Tasks.h"
+#include "fusionui/fo4/MenuRefs.h"
 #include "Config.h"
 #include "Paths.h"
 
@@ -63,6 +64,7 @@ namespace RE::BSScript { IStackCallbackFunctor::~IStackCallbackFunctor() = defau
 
 namespace fo76mm {
     namespace cfg = ui_settings::cfg;
+    namespace menurefs = fusionui::fo4::menurefs;
 
     namespace {
         struct CompassHeap {};
@@ -779,8 +781,9 @@ namespace fo76mm {
             });
         }
 
-        MarkerStyleSettings LoadMarkerStyleSettings(const MapPack& pack) {
-            MarkerStyleSettings settings{pack.markerScale, pack.markerColor};
+        // `fallback` covers what the pack has no saved choice for.
+        MarkerStyleSettings LoadMarkerStyleSettings(const MapPack& pack, MarkerStyleSettings fallback) {
+            auto settings = std::move(fallback);
             const auto document = ui_settings::Read(UiSettingsPath());
             const auto section = MarkerSettingsSection(pack.worldspace);
 
@@ -788,9 +791,13 @@ namespace fo76mm {
                 settings.scale = std::clamp(*scale, 0.25, 4.0);
             if (const auto color = document.TryGetString(section, "Color"))
                 settings.color = *color == "pipboy" ? std::string{} : *color;
-            settings.colorize = document.GetBool(section, "Colorize", false);
-            settings.colorSet = document.GetString(section, "ColorSet", {});
+            settings.colorize = document.GetBool(section, "Colorize", settings.colorize);
+            settings.colorSet = document.GetString(section, "ColorSet", settings.colorSet);
             return settings;
+        }
+
+        MarkerStyleSettings LoadMarkerStyleSettings(const MapPack& pack) {
+            return LoadMarkerStyleSettings(pack, {pack.markerScale, pack.markerColor});
         }
 
         bool WriteMarkerStyleSettings(const nlohmann::json& json) {
@@ -1180,8 +1187,8 @@ namespace fo76mm {
                                    !settings.nuke->active;
         const bool fullRender = fullInterior;
         if ((!settings.preferences->minimap && !fullRender && !realtime_pipboy::Raised()) || !TrailRecorder::Get().CanSample() || !menus ||
-            menus->GetMenuOpen<RE::LoadingMenu>() || menus->GetMenuOpen<RE::MainMenu>() ||
-            (!fullRender && (open_ || menus->menuMode || menus->GetMenuOpen<RE::PipboyMenu>())) ||
+            menurefs::IsOpen<RE::LoadingMenu>() || menurefs::IsOpen<RE::MainMenu>() ||
+            (!fullRender && (open_ || menus->menuMode || menurefs::IsOpen<RE::PipboyMenu>())) ||
             !cell || !cell->IsAttached() || !player->Get3D() || player->IsDead(false)) {
             model.SetPlayer({});
             interior::Request(0);
@@ -1214,7 +1221,11 @@ namespace fo76mm {
             hud.surveyActive_ = false;
             hud.affine_ = {surface.left, surface.top, surface.pixelsX / surface.width, surface.pixelsY / surface.height};
             if (changed) {
-                const auto style = LoadMarkerStyleSettings(hud.interiorPack_);
+                // Fusion Settings edits the world outside while the player is indoors, so an interior takes its colors.
+                MarkerStyleSettings outside;
+                if (const auto* world = MapRegistry::Get().Current()) outside = LoadMarkerStyleSettings(*world);
+                outside.scale = 1.0;
+                const auto style = LoadMarkerStyleSettings(hud.interiorPack_, std::move(outside));
                 model.Apply("setWorld", nlohmann::json{{"id", hud.world_->id}, {"image", hud.world_->imageRel},
                     {"title", hud.world_->title}, {"map_w", surface.pixelsX}, {"map_h", surface.pixelsY},
                     {"worldspace", hud.world_->worldspace}, {"marker_settings_key", hud.world_->worldspace},
@@ -1245,6 +1256,9 @@ namespace fo76mm {
             if (changed) { hud.PushWorld(*world); hud.PushPins(); }
         }
         if (changed) {
+            // The minimap shows before the map or its settings were ever opened, and only those pushed these.
+            PushAccent();
+            PushConfig();
             hud.nextHudActors_ = hud.nextHudQuests_ = {};
             hud.trailWorld_ = nullptr;
             hud.doorInputs_ = {};
@@ -1488,7 +1502,7 @@ namespace fo76mm {
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
         auto* ui = RE::UI::GetSingleton();
-        if (!cell || !cell->IsExterior() || !ui || ui->GetMenuOpen<RE::LoadingMenu>()) return nullptr;
+        if (!cell || !cell->IsExterior() || !ui || menurefs::IsOpen<RE::LoadingMenu>()) return nullptr;
         return MapRegistry::Get().WorldForPack(world_);
     }
 
@@ -2618,8 +2632,16 @@ namespace fo76mm {
                 if (!label.empty()) objectives.push_back({{"text", label}, {"state", objective->state == 3 ? "done" : objective->state == 5 ? "failed" : "active"}});
             }
             auto* detail = questDetails.contains(id) ? questDetails.at(id) : nullptr;
-            auto name = PipboyMemberString(detail, "text");
-            if (name.empty()) name = PipboyGameString(quest->GetFullName());
+            // For a quest outside its catalog Tales answers by the type it is asked with.
+            const bool claimed = category && category(id, 1) == category(id, 6);
+            std::string name;
+            if (view::quests::ShowsName(quest->data.questType, claimed)) {
+                name = PipboyMemberString(detail, "text");
+                if (name.empty()) name = PipboyGameString(quest->GetFullName());
+            } else if (!objectives.empty()) {
+                const auto open = std::find_if(objectives.begin(), objectives.end(), [](const auto& o) { return o.at("state") == "active"; });
+                name = (open == objectives.end() ? objectives.front() : *open).at("text").get<std::string>();
+            }
             if (name.empty()) continue;
             const auto questCategory = view::quests::Category(quest->data.questType,
                 category ? std::optional(category(id, quest->data.questType)) : std::nullopt);
@@ -2800,20 +2822,51 @@ namespace fo76mm {
         }();
         // Line of sight is a ray cast: each NPC's answer is kept for a while and only a few are cast per update.
         constexpr auto kSightFor = std::chrono::milliseconds(500);
-        constexpr int kSightCastsPerUpdate = 4;
-        const bool sightOnly = hud_ && MapModel::Get().Snapshot().preferences->minimapSightOnly;
+        constexpr std::size_t kSightCastsPerUpdate = 4;
+        const auto preferences = MapModel::Get().Snapshot().preferences;
+        const bool sightOnly = hud_ && preferences->minimapSightOnly;
         const auto now = std::chrono::steady_clock::now();
-        int sightCasts = 0;
+        std::vector<std::pair<std::size_t, RE::NiPointer<RE::Actor>>> sighted;
         if (!sightOnly) sight_.clear();
-        else std::erase_if(sight_, [&](const auto& entry) { return now - entry.second.second > 4 * kSightFor; });
-        for (const auto& handle : CompassActors()) {
-            const auto reference = handle.get();
+        else std::erase_if(sight_, [&](const auto& entry) { return now - entry.second.second > 20 * kSightFor; });
+        std::erase_if(actorFacts_, [&](const auto& entry) { return now >= entry.second.until; });
+        auto handles = CompassActors();
+        const auto onCompass = handles.size();
+        // The game's compass has only enemies and teammates, so friendly and neutral people come from the loaded actors.
+        if (const auto* processes = RE::ProcessLists::GetSingleton();
+            processes && (preferences->friendly || preferences->neutral || preferences->vendors)) {
+            for (const RE::ObjectRefHandle handle : processes->highActorHandles)
+                if (std::find(handles.begin(), handles.begin() + onCompass, handle) == handles.begin() + onCompass) handles.push_back(handle);
+        }
+        const double range = hud_ ? std::max({preferences->actorRadius, preferences->minimapRange, preferences->glanceRange})
+                                  : preferences->actorRadius;
+        for (std::size_t i = 0; i < handles.size(); ++i) {
+            const bool compass = i < onCompass;
+            const auto reference = handles[i].get();
             auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
             if (!actor || actor == player || actor->IsDead(false) || actor->IsDisabled() || actor->IsDeleted() || !actor->Get3D()) continue;
             auto* actorCell = actor->GetParentCell();
             if (!actorCell || !actorCell->IsAttached() || (local ? actorCell != cell :
                 (!actorCell->IsExterior() || actorCell->worldSpace != cell->worldSpace))) continue;
             const auto position = actor->GetPosition();
+            if (!compass && (std::hypot(position.x - player->GetPositionX(), position.y - player->GetPositionY()) > range ||
+                actor->Get3D()->GetAppCulled() || actor->GetActorValue(*RE::ActorValue::GetSingleton()->invisibility) > 0)) continue;
+            auto known = actorFacts_.find(actor->GetFormID());
+            if (known == actorFacts_.end()) {
+                using Reaction = std::int32_t (*)(RE::Actor*, RE::Actor*);
+                static REL::Relocation<Reaction> reaction{ids::ActorGetFactionFightReaction};
+                // Lives differ by actor, so a crowd first seen on one update is not asked about again on one update.
+                known = actorFacts_.emplace(actor->GetFormID(), ActorFacts{actor->GetHostileToActor(player),
+                    std::ranges::any_of(forms.vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); }),
+                    reaction(actor, player), now + std::chrono::milliseconds(300 + actor->GetFormID() % 4 * 100)}).first;
+            }
+            const auto& facts = known->second;
+            const bool hostile = compass ? actor->GetHostileToActor(player) : facts.hostile;
+            const bool companion = forms.companionFaction && actor->IsInFaction(forms.companionFaction);
+            // niFlags bit 26 is what IsPlayerTeammate reads on OG and AE.
+            const auto relation = nearby_actor::RelationOf(hostile, (actor->niFlags.flags & (1U << 26)) != 0, facts.reaction);
+            // Enemies come from the compass alone: one the game has not detected is never given away.
+            if (!compass && (companion || relation == nearby_actor::Relation::Enemy)) continue;
             double x = position.x, y = position.y, px = 0, py = 0;
             if (!local && !ProjectToParentMap(actorCell->worldSpace, root, x, y)) continue;
             WorldToPx(x, y, px, py);
@@ -2824,7 +2877,6 @@ namespace fo76mm {
             const int stars = nearby_actor::LegendaryStars(forms.b21Rank ? actor->GetActorValue(*forms.b21Rank) : 0,
                 forms.convertedRank ? actor->GetActorValue(*forms.convertedRank) : 0,
                 npc && npc->HasApplicableKeywordString("EncTypeLegendary"));
-            const bool companion = forms.companionFaction && actor->IsInFaction(forms.companionFaction);
             const auto* race = static_cast<const RE::BGSKeywordForm*>(actor->race);
             const bool pet = companion && std::ranges::any_of(forms.petKeywords, [&](const RE::BGSKeyword* keyword) {
                 return actor->HasKeyword(keyword) || (race && race->HasKeyword(keyword));
@@ -2832,19 +2884,22 @@ namespace fo76mm {
             markers.push_back({{"id", "npc" + std::to_string(actor->GetFormID())}, {"kind", "actor"},
                 {"name", name}, {"px", px}, {"py", py}, {"deg", actor->data.angle.z * 180.0 / std::numbers::pi},
                 {"level", std::max(0, int(actor->GetLevel()))},
-                {"stars", stars}, {"dead", false}, {"hostile", actor->GetHostileToActor(player)}, {"ft", false},
-                {"companion", companion}, {"pet", pet}, {"detected", true},
-                {"vendor", std::ranges::any_of(forms.vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); })}});
+                {"stars", stars}, {"dead", false}, {"hostile", hostile}, {"ft", false},
+                {"neutral", relation != nearby_actor::Relation::Friendly}, {"companion", companion}, {"pet", pet}, {"detected", true},
+                {"vendor", facts.vendor}});
             TagFloor(markers.back(), position.z);
-            if (sightOnly) {
-                auto [cached, added] = sight_.try_emplace(actor->GetFormID(), false, std::chrono::steady_clock::time_point{});
-                if (now - cached->second.second > kSightFor && sightCasts < kSightCastsPerUpdate) {
-                    ++sightCasts;
-                    bool picked = false;
-                    cached->second = {player->HasLOSToTarget(actor, &picked), now};
-                }
-                markers.back()["seen"] = cached->second.first;
+            if (sightOnly) sighted.emplace_back(markers.size() - 1, actor);
+        }
+        // Longest unchecked first, so everyone in a crowd gets a turn.
+        std::ranges::sort(sighted, {}, [&](const auto& entry) { return sight_[entry.second->GetFormID()].second; });
+        for (std::size_t i = 0; i < sighted.size(); ++i) {
+            const auto& [index, actor] = sighted[i];
+            auto& cached = sight_[actor->GetFormID()];
+            if (i < kSightCastsPerUpdate && now - cached.second > kSightFor) {
+                bool picked = false;
+                cached = {player->HasLOSToTarget(actor.get(), &picked), now};
             }
+            markers[index]["seen"] = cached.first;
         }
         std::sort(markers.begin(), markers.end(), [](const auto& a, const auto& b) { return a["id"] < b["id"]; });
         return markers;
@@ -3121,10 +3176,10 @@ namespace fo76mm {
         auto* menus = RE::UI::GetSingleton();
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
-        if (menus && cell && !menus->menuMode && !menus->GetMenuOpen<RE::LoadingMenu>() && !menus->GetMenuOpen<RE::MainMenu>())
+        if (menus && cell && !menus->menuMode && !menurefs::IsOpen<RE::LoadingMenu>() && !menurefs::IsOpen<RE::MainMenu>())
             RememberPowerArmor();
-        if (!menus || menus->menuMode || open_ || menus->GetMenuOpen<RE::LoadingMenu>() ||
-            menus->GetMenuOpen<RE::MainMenu>() || !cell || !cell->IsExterior() || !cell->worldSpace ||
+        if (!menus || menus->menuMode || open_ || menurefs::IsOpen<RE::LoadingMenu>() ||
+            menurefs::IsOpen<RE::MainMenu>() || !cell || !cell->IsExterior() || !cell->worldSpace ||
             !player->Get3D() || player->IsDead(false)) {
             recorder.Break();
             return;

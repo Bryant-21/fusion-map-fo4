@@ -69,9 +69,10 @@ namespace fo76mm::ui::panel {
         const std::string shown = theme::Caption(caption);
         const char* label = shown.c_str();
         const auto& style = ImGui::GetStyle();
-        const ImVec2 text = ImGui::CalcTextSize(label, nullptr, true);
+        const float wrap = width > 0 ? width - style.FramePadding.x * 2 : 0;
+        const ImVec2 text = ImGui::CalcTextSize(label, nullptr, true, wrap > 0 ? wrap : -1.0F);
         const ImVec2 size{width > 0 ? width : text.x + style.FramePadding.x * 2,
-                          height > 0 ? height : std::max(36 * px, text.y + style.FramePadding.y * 2)};
+                          std::max(height > 0 ? height : 36 * px, text.y + style.FramePadding.y * 2)};
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (!enabled) ImGui::BeginDisabled();
         const bool pressed = ImGui::InvisibleButton(label, size, ImGuiButtonFlags_EnableNav);
@@ -82,8 +83,16 @@ namespace fo76mm::ui::panel {
         if (gold) theme::Plate(list, at, max);
         list->AddRect(at, max, theme::Edge());
         const ImU32 color = !enabled ? theme::Disabled : gold ? theme::OnPlate() : theme::Ink();
-        list->AddText({at.x + (width > 0 ? (size.x - text.x) / 2 : style.FramePadding.x), at.y + (size.y - text.y) / 2}, color, label,
-                      ImGui::FindRenderedTextEnd(label));
+        const char* end = ImGui::FindRenderedTextEnd(label);
+        if (wrap <= 0) list->AddText({at.x + style.FramePadding.x, at.y + (size.y - text.y) / 2}, color, label, end);
+        else {
+            float y = at.y + (size.y - text.y) / 2;
+            for (const char* line = label; line < end; y += ImGui::GetFontSize()) {
+                const char* stop = ImGui::GetFont()->CalcWordWrapPosition(ImGui::GetFontSize(), line, end, wrap);
+                list->AddText({at.x + (size.x - ImGui::CalcTextSize(line, stop).x) / 2, y}, color, line, stop);
+                for (line = stop; line < end && *line == ' '; ++line) {}
+            }
+        }
         return pressed && enabled;
     }
 

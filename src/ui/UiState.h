@@ -55,13 +55,13 @@ namespace fo76mm::ui {
         fusionui::Texture fogTexture;
         view::View trailView;
         view::Viewport trailViewport{};
-        std::vector<view::TrailLine> trailLines;
+        std::vector<view::TrailStrip> trailLines;
         bool confirmClearTrail = false;
         bool trailPanel = false, trailPlaying = false, trailReplay = false, trailFilterAll = false, trailDateError = false;
         std::shared_ptr<const TrailState> trailFilterSource;
         std::vector<trail::Point> trailSelection;
-        int trailFrom = 0, trailTo = 0, trailRenderedFrom = -1, trailRenderedTo = -1, trailSpeed = 30;
-        double trailCursor = 0;
+        int trailFrom = 0, trailTo = 0, trailRenderedFrom = -1, trailSpeed = 30;
+        double trailCursor = 0, trailRenderedTo = -1;
         char trailFromDate[32]{}, trailToDate[32]{};
 
         bool dragging = false, draggedFar = false;
@@ -80,6 +80,7 @@ namespace fo76mm::ui {
             bool typing = false;      // every key and character
             bool back = false;        // B / Esc closes a panel instead of the Pip-Boy
             bool navigating = false;  // the D-pad / arrows walk a panel
+            bool binding = false;     // a key button waits for a press
         } pipboyInput;
 
         struct Pulse {
@@ -96,13 +97,14 @@ namespace fo76mm::ui {
         int resultCursor = -1, resultStep = 0;  // highlighted row (-1: none) and pending ↑/↓ presses
         float resultsX = 0, resultsY = 0;
 
-        enum class OptionsPage { Appearance, Layers, Actors, Gameplay, Minimap };
+        enum class OptionsPage { Appearance, Layers, Actors, Gameplay, Minimap, Realtime };
         OptionsPage optionsPage = OptionsPage::Appearance;
         // Fusion Settings > Fusion Map: its sub-pages in the settings sidebar.
         enum class SettingsPage { General, FullMap, PipboyMap, Minimap, Markers, Npcs, Travel };
         SettingsPage settingsPage = SettingsPage::General;
         bool settingsScrollTop = false;
         bool focusOptions = false, revealOptionsFocus = false;
+        bool capturingKey = false;  // a key button waits for its new key: no press is a shortcut
         bool activityPanel = false, pinList = false, options = false;
         bool locationList = false, locationFavorites = false, locationNearest = false, focusLocations = false;
         std::uint64_t locationShow = 0;

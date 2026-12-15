@@ -18,8 +18,8 @@ record has a map texture and map bounds gets a map, whichever plugin adds it.
 ## Full-screen map
 
 Markers come from the game: locations with their discovery state, quest targets with their objective
-text, the custom waypoint, workshops and settlements (ratings, attacks and supply lines) and nearby NPCs
-from the compass list (friendly, enemy, companion and legendary filters). Fast travel runs the game's
+text, the custom waypoint, workshops and settlements (ratings, attacks and supply lines) and nearby NPCs:
+friendly and neutral ones around you, enemies and companions from the compass list (with filters). Fast travel runs the game's
 own checks. Search covers locations, quests, workshops, pins and nearby NPCs. Pins, favorites, the
 exploration trail and fog of war are saved with the character in the F4SE co-save.
 
@@ -71,7 +71,13 @@ running behind the map: NPC markers move and timers keep counting.
 map on the Pip-Boy, centred on the player, while the game runs and the player keeps walking and looking
 around. In power armor the gauntlet opens with the map floating above it as a hologram. M lowers it;
 with **Hold to show** on, it stays up only while M is held. M is **Open map** in Fusion Settings → Keybindings.
-It takes no input. **Pip-Boy map style** picks what it draws outdoors (Automatic follows the full-screen
+
+To have both maps, keep M on **Full screen** and give the Pip-Boy map a key or a controller button of its own in
+**Map Options → Realtime Pip-Boy map**, with the rest of its options (also in Fusion Settings → Fusion Map). It is unbound by default and raises and lowers the Pip-Boy map whatever
+M opens is set to. M while the arm is up puts it away and opens the full-screen map. If **Open map** and
+**Realtime Pip-Boy map** have the same key, it opens the realtime map.
+
+The Pip-Boy map takes no input. **Pip-Boy map style** picks what it draws outdoors (Automatic follows the full-screen
 Map Style); **Realistic interiors** shows interiors on it as the colour render, like the full-screen map's
 Realistic style.
 
@@ -189,11 +195,7 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Map Style (`[Map] MapMode = "live"`) - `live`, `realistic`, `vanilla` (Standard), `color`, `dynamic` (Dynamic Color), `pip` (Pip-Boy), `custom`, or a topographic style: `topo_atlas` (Relief Atlas), `topo_contours` (Paper Contours), `topo_survey` (Night Survey), `topo_slope` (Slope Study), `topo_ocean` (Ocean Chart), `topo_ink` (Ink Map). Realistic adds **Rebuild Realistic render**.
 * Topographic controls (`[Map] TopoInterval = 0`, `TopoRelief = 200`, `TopoLight = 315`, `TopoContours = true`, `TopoCoast = true`, `TopoUnderwater = false`) - Contour spacing in game units (0 = automatic, up to 4096), relief strength times 100 (0 to 600; the slider shows 0 to 6), light direction in degrees (0 to 360), contour lines, coastline and underwater relief. Topographic styles only.
 * Interface style (`FusionUI.toml` `[Style]`, `Automatic`) - The look of panels and buttons, shared with Fusion HUD and Fusion settings. Automatic follows the Pip-Boy you wear, else Fallout 76.
-* M opens (`Preferences.mOpens = "fullscreen"`) - `fullscreen`, `pipboy` (realtime) or `standard` (the game's Pip-Boy). Also on the Gameplay page.
-* Hold to show (`Preferences.glanceHold = false`) - The realtime Pip-Boy is up only while the map key is held; off, one press raises it and the next lowers it. Realtime only.
-* Pip-Boy map zoom (`Preferences.glanceRange = 12288`) - Game units from centre to edge on the realtime Pip-Boy (2048 to 16384; the slider shows 6144 / range as a zoom factor). Realtime only.
-* Pip-Boy map style (`Preferences.glanceStyle = "auto"`) - What the realtime Pip-Boy draws outdoors: `auto` (follows Map Style; Live follows as `realistic`), `standard` (map image), `realistic`, `live` or a `topo_*` style. Realtime only.
-* Realistic interiors (`Preferences.glanceRealistic = false`) - The realtime Pip-Boy shows interiors as the colour render. Realtime only.
+* M opens (`Preferences.mOpens = "fullscreen"`) - `fullscreen`, `pipboy` (realtime) or `standard` (the game's Pip-Boy). Also on the Gameplay page. The realtime map's own key and options are on the **Realtime Pip-Boy map** page.
 * UI color (`Preferences.uiColor = "hud"`) - Text, borders and highlights: `hud`, `pipboy` or a `#RRGGBB` color. With Fusion's Custom color scheme, `hud` uses your Main color, and panels, highlights, enemies, friends and warnings use your colors too.
 * Location icons (`[MapIcons.<map id>] Scale = 1.0`, `Color`, `Colorize = false`) - Per-world icon size (0.25 to 4), color (`hud`, `pipboy` or `#RRGGBB`; none = game color) and colorize mode, with its own Default button.
 * Screen effects (`[Map] CRT = false`, `Scanlines = false`, `CRTCurve = false`, `CRTFlicker = false`) - CRT, Scanlines, Curve and Flicker.
@@ -204,6 +206,7 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Fog of war (`Preferences.fogOfWar = false`) - Covers unexplored terrain; known locations and quest markers stay visible. Exploration is saved with the character.
 * Interior door markers (`Preferences.interiorDoors = false`) - Ordinary doors on interior maps and the minimap.
 * Outdoor door markers (`Preferences.outdoorDoors = false`, `outdoorDoorRange = 4096`) - Nearby doors that lead inside, on the minimap and the realtime Pip-Boy map outdoors, within 1024 to 8192 game units. A quest door replaces the ordinary marker.
+* Map switcher (`Preferences.worldSwitcher = true`) - The arrows and the counter beside the map's name. Off, only the name is left and LT / RT, the arrow keys and , . no longer change maps; picking a nuke target or a destination still offers them.
 * Show reputation (`[Map] ShowReputation = true`) - Faction reputation on the converted Appalachia map.
 * Marker layers (`[Map.Layers] locations = true`, `quests = true`, `actors = true`, `events = true`, `zones = true`) - Locations, Quest objectives, Nearby NPCs, Public events and Blast zones.
 * Supply Lines, grouping, legend (`Preferences.showSupplyLines = true`, `clusters = true`, `legend = false`) - Supply Lines, Group locations when zoomed out, Icon legend.
@@ -211,8 +214,8 @@ invalid value reads as the default. Edit the file only with the game closed.
 
 **Nearby NPCs**
 
-* Actor filters (`Preferences.friendly = true`, `enemies = true`, `companions = true`, `corpses = true`, `vendors = true`, `legendaryOnly = false`) - Which compass actors show. `vendors` draws friendly vendors with a store icon, even with `friendly` off.
-* Not in the menu (`Preferences.actorRadius = 8192`, `detectedOnly = false`) - Search radius for nearby actors in game units (4096 to 16384) and whether only actors that detected you show.
+* Actor filters (`Preferences.friendly = true`, `neutral = true`, `enemies = true`, `companions = true`, `corpses = true`, `vendors = true`, `legendaryOnly = false`) - Which NPCs show. `vendors` draws friendly vendors with a store icon, even with `friendly` and `neutral` off.
+* Not in the menu (`Preferences.actorRadius = 8192`, `detectedOnly = false`) - How far away friendly and neutral NPCs show, in game units (4096 to 16384; a minimap zoomed out further widens it), and whether only actors that detected you show.
 
 **Gameplay**
 
@@ -223,7 +226,7 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Quest Vault Boys (`Preferences.questArt = true`) - Plays the quest's own Vault Boy animation, from your installed files, on its expanded card.
 * Quest list (`Preferences.questTab = "all"`, `questSort = "tracked"`) - The quest panel's tab (`all`, `main`, `side`, `misc`) and sort (`tracked`, `nearest`, `name`, `recent`), kept as you left them.
 * Workshops (`Preferences.workshopMode = "standard"`) - `expanded` adds supply balances, shortages and connections.
-* Exploration trail (`Preferences.recordTrail = true`, `showTrail = true`, `trailInterval = 5`, `trailAllSessions = false`) - Record the trail, show it, seconds between points (1 to 60), and whether playback covers every session.
+* Exploration trail (`Preferences.recordTrail = true`, `showTrail = true`, `trailInterval = 5`, `trailAllSessions = false`) - Record the trail, show it (a faint smooth line on every map), seconds between points (1 to 60), and whether playback covers every session. The first two are also on Fusion Settings > Fusion Map > Full-Screen Map.
 * Cursor speed (`[Map] CursorSpeed = 150`) - Controller cursor speed in percent: 100 Slow, 150 Normal, 225 Fast, 300 Very fast (50 to 400).
 * Advanced (`[Map] ShowDebugToggles`, `ShowAll = false`, `FastTravelAll = false`) - Show debug toggles (default from `FusionMap.toml`), then Show All and Fast Travel All.
 
@@ -235,6 +238,14 @@ invalid value reads as the default. Edit the file only with the game closed.
 * Shape (`Preferences.minimapShape = "circle"`) - `circle`, `square` or `rounded`.
 * Border (`Preferences.minimapBorder = "hud"`) - `hud`, `black` or `off`.
 * Zoom, position, size (`Preferences.minimapRange = 8192`, `minimapX = 1.0`, `minimapY = 0.0`, `minimapSize = 260`) - Game units from centre to edge (1024 to 16384), position from 0 (left / top) to 1 (right / bottom), and size in pixels at 1080p (160 to 480).
+
+**Realtime Pip-Boy map**
+
+* Keyboard key, Controller button (`FusionUI.toml` `[Hotkeys]`, unbound) - Its own key and button, the same setting as **Realtime Pip-Boy map** in Fusion Settings → Keybindings. Without one, it opens with M when M opens is `pipboy`.
+* Hold to show (`Preferences.glanceHold = false`) - The realtime Pip-Boy is up only while its key is held; off, one press raises it and the next lowers it.
+* Pip-Boy map zoom (`Preferences.glanceRange = 12288`) - Game units from centre to edge on the realtime Pip-Boy (2048 to 16384; the slider shows 6144 / range as a zoom factor).
+* Pip-Boy map style (`Preferences.glanceStyle = "auto"`) - What the realtime Pip-Boy draws outdoors: `auto` (follows Map Style; Live follows as `realistic`), `standard` (map image), `realistic`, `live` or a `topo_*` style.
+* Realistic interiors (`Preferences.glanceRealistic = false`) - The realtime Pip-Boy shows interiors as the colour render.
 
 **Not in Map Options:** `[Map] ActivityOpen = true` and `ActivityTab` (the activity panel's state), `[MapView.<map id>]` (the last view of each map) and `[Favorites.<map id>]` (favorites) are kept for you.
 

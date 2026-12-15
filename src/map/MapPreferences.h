@@ -28,7 +28,7 @@ namespace fo76mm {
     inline constexpr int kRealisticSizes[]{4096, 8192, 16384};
 
     inline nlohmann::json NormalizeMapPreferences(const nlohmann::json& source) {
-        nlohmann::json result{{"friendly", true}, {"enemies", true}, {"companions", true},
+        nlohmann::json result{{"friendly", true}, {"neutral", true}, {"enemies", true}, {"companions", true},
             {"corpses", true}, {"vendors", true},
             {"legendaryOnly", false}, {"detectedOnly", false}, {"actorRadius", 8192},
             {"textSize", 1.0}, {"interfaceScale", 1.0}, {"alternateColors", false}, {"clusters", true}, {"legend", false},
@@ -36,7 +36,7 @@ namespace fo76mm {
             {"questTab", "all"}, {"questSort", "tracked"}, {"questArt", true},
             {"uiColor", "hud"}, {"workshopMode", "standard"}, {"mOpens", "fullscreen"},
             {"glanceRange", 12288.0}, {"glanceRealistic", false}, {"glanceHold", false}, {"pauseGame", true}, {"twelveHourClock", false}, {"fogOfWar", false}, {"interiorDoors", false}, {"outdoorDoors", false}, {"outdoorDoorRange", 4096.0}, {"townNames", false},
-            {"realisticSize", 8192}, {"characterInfo", false},
+            {"realisticSize", 8192}, {"characterInfo", false}, {"worldSwitcher", true},
             {"minimap", false}, {"minimapRealistic", false}, {"minimapShape", "circle"}, {"minimapStyle", "standard"}, {"glanceStyle", "auto"}, {"minimapX", 1.0}, {"minimapY", 0.0},
             {"minimapSize", 260.0}, {"minimapRange", 8192.0}, {"minimapInteriorRange", 4096.0}, {"minimapBorder", "hud"},
             {"minimapNorthUp", false}, {"minimapOpacity", 1.0}, {"minimapIconScale", 1.0},
@@ -124,6 +124,8 @@ namespace fo76mm {
         // Saves from before the style list stored Live as the "Render outdoor terrain" switch.
         if (!source.contains("minimapStyle") && source.contains("minimapRendered") && source["minimapRendered"] == true)
             result["minimapStyle"] = "live";
+        // Saves from before the Neutral switch had one switch for both.
+        if (!source.contains("neutral")) result["neutral"] = result["friendly"];
         return result;
     }
 }

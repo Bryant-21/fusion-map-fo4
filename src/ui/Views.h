@@ -38,6 +38,7 @@ namespace fo76mm::ui {
     void DrawEdgeArrowLabel(ImDrawList* list, ImVec2 arrow, const std::string& text, ImU32 color, float scale, ImVec2 min, ImVec2 max);
     void DrawInfestations(MapClient& client, ImDrawList* list, const UiState& state, const MapState& model);
     void SyncTrail(UiState& s, const MapState& model);
+    void DrawTrailLine(ImDrawList* list, const std::vector<view::TrailStrip>& strips, view::Rgb color, float scale);
     void DrawTrailControls(MapClient& client, const fusionui::FrameContext& frame);
     void SavePreferences(UiState& s, const PreferencesState& preferences);
     void DrawChrome(MapClient& client, const fusionui::FrameContext& frame);
@@ -94,6 +95,8 @@ namespace fo76mm::ui {
 
     // "up", "down" or "all" (and back) on the full-screen interior map.
     void StepFloor(const MapState& model, const char* step);
+    // Picking a nuke target or a destination needs the other worlds' maps even with the switcher off.
+    bool WorldSwitcherShown(const MapState& model);
     void CycleWorld(const UiState& s, const MapState& model, int direction);
     // Grows with the text size; panels sit above it.
     float BottomBarHeight();

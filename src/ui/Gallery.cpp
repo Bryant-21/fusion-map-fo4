@@ -212,7 +212,7 @@ namespace fo76mm::ui {
             {
                 auto* list = ImGui::GetWindowDrawList();
                 list->AddRectFilled({0, 0}, {frame.width, frame.height}, kBackdrop);
-                const std::string hints = pad ? i18n::Text("A) OPEN      B) BACK      D-PAD) BROWSE") : i18n::Text("ENTER) OPEN      ESC) BACK      ARROWS) BROWSE");
+                const std::string hints = fusionui::kit::ActiveDevice() == FUSIONUI_DEVICE_GAMEPAD ? i18n::Text("A) OPEN      B) BACK      D-PAD) BROWSE") : i18n::Text("ENTER) OPEN      ESC) BACK      ARROWS) BROWSE");
                 const float size = Text(16);
                 const ImVec2 extent = fonts.bold->CalcTextSizeA(size, FLT_MAX, 0, hints.c_str());
                 list->AddText(fonts.bold, size, {(frame.width - extent.x) / 2, panelMax.y + (4 * vh - extent.y) / 2}, theme::Secondary(), hints.c_str());

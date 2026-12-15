@@ -64,6 +64,7 @@ namespace fo76mm::topo {
                         spdlog::info("map terrain {}: {} tiles, {}x{}, spacing {}, {} bytes in memory", request.world,
                             raster->tiles, raster->terrain.width, raster->terrain.height, raster->terrain.step, raster->rgba.size());
                     else spdlog::warn("map terrain {}: {}", request.world, raster->error);
+                    for (const auto& plugin : raster->skipped) spdlog::warn("map terrain {}: left out unreadable plugin {}", request.world, plugin);
                     cached_.emplace_front(request, std::move(raster));
                     while (cached_.size() > 2) cached_.pop_back();
                 }

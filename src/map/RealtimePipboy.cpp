@@ -5,10 +5,14 @@
 #include "map/GlanceArmClips.h"
 #include "map/GlanceHologramClips.h"
 #include "map/MapBridge.h"
+#include "map/MapHotkey.h"
 #include "map/MapMenuPolicy.h"
 #include "map/RealtimePipboyPolicy.h"
 #include "ui/MapClient.h"
 #include "client/ClientRuntime.h"
+#include "fusionui/fo4/MenuRefs.h"
+
+#include <fusionframework/Hooks.h>
 
 #include <RE/B/BSModelDB.h>
 #include <RE/N/NiCloningProcess.h>
@@ -233,7 +237,7 @@ namespace fo76mm::realtime_pipboy {
                 s.cameraBusy = !(is(RE::CameraState::kFirstPerson) || is(RE::CameraState::k3rdPerson) ||
                                  is(RE::CameraState::kPCTransition) || is(RE::CameraState::kTween));
             }
-            s.dialogue = ui->GetMenuOpen("DialogueMenu");
+            s.dialogue = fusionui::fo4::menurefs::IsOpen("DialogueMenu");
             s.furniture = player->DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal;
             s.scripted = player->interactingState != RE::INTERACTING_STATE::kNotInteracting || player->inSyncAnim;
             const auto gun = player->gunState;
@@ -252,7 +256,7 @@ namespace fo76mm::realtime_pipboy {
             auto* root = FirstPerson3D();
             s.noScreen = !root || !root->GetObjectByName(RE::BSFixedString(kScreenGeometry));
             s.powerArmor = RE::PowerArmor::PlayerInPowerArmor();
-            s.pipboyOpen = ui->GetMenuOpen(RE::PipboyMenu::MENU_NAME);
+            s.pipboyOpen = fusionui::fo4::menurefs::IsOpen<RE::PipboyMenu>();
             s.secondsSincePipboyClosed = static_cast<float>(Now() - pipboyClosedAt);
             return s;
         }
@@ -323,6 +327,10 @@ namespace fo76mm::realtime_pipboy {
             if (current == Phase::Lowered) return;
             if (Blocked(ReadPlayer(), glance)) {
                 Reset();
+                return;
+            }
+            if (current != Phase::Lowering && MapHotkey::HoldLost()) {
+                Lower();
                 return;
             }
             const auto& clips = ClipsFor(glance);
@@ -577,12 +585,30 @@ namespace fo76mm::realtime_pipboy {
             }
         }
 
-        REL::Relocation<void (*)(RE::IAnimationGraphManagerHolder*, const RE::BSTSmartPointer<RE::BSAnimationGraphManager>&)> postUpdate;
+        bool (*originalUpdateGraphs)(RE::IAnimationGraphManagerHolder*, const void*) = nullptr;
 
-        void PostUpdateAnimationGraphManager(RE::IAnimationGraphManagerHolder* holder,
-                                             const RE::BSTSmartPointer<RE::BSAnimationGraphManager>& manager) {
-            postUpdate(holder, manager);
-            PoseArm();
+        // Not PlayerCharacter's PostUpdateAnimationGraphManager slot, which ends this function: True First Person turns its
+        // body off when that slot is changed, and skips the call while the body shows.
+        bool UpdateGraphs(RE::IAnimationGraphManagerHolder* holder, const void* data) {
+            const bool updated = originalUpdateGraphs(holder, data);
+            if (updated && holder == static_cast<RE::IAnimationGraphManagerHolder*>(RE::PlayerCharacter::GetSingleton())) PoseArm();
+            return updated;
+        }
+
+        // As the game's own POV key let go: True First Person keeps its first-person view through any other switch to third.
+        void ReturnToThirdPerson(RE::PlayerCamera& camera) {
+            if (camera.QCameraEquals(RE::CameraState::kFirstPerson)) {
+                RE::ButtonEvent tap;
+                *reinterpret_cast<std::uintptr_t*>(&tap) = REL::Relocation<std::uintptr_t>{RE::VTABLE::ButtonEvent[0]}.address();
+                tap.device = RE::INPUT_DEVICE::kKeyboard;
+                tap.eventType = RE::INPUT_EVENT_TYPE::kButton;
+                tap.strUserEvent = RE::BSFixedString("TogglePOV");
+                tap.heldDownSecs = 1.0F;
+                static_cast<RE::BSInputEventUser*>(camera.currentState.get())->OnButtonEvent(&tap);
+            }
+            // Does nothing once the view is in third person.
+            static REL::Relocation<void (*)(RE::PlayerCamera*)> force3rd{ids::PlayerCameraForce3rdPerson};
+            force3rd(&camera);
         }
 
         class MenuSink final : public RE::BSTEventSink<RE::MenuOpenCloseEvent> {
@@ -595,8 +621,7 @@ namespace fo76mm::realtime_pipboy {
                     return RE::BSEventNotifyControl::kContinue;
                 }
                 if (!event.opening) return RE::BSEventNotifyControl::kContinue;
-                auto* ui = RE::UI::GetSingleton();
-                const auto menu = ui ? ui->GetMenu(event.menuName) : nullptr;
+                const auto menu = fusionui::fo4::menurefs::Get(event.menuName);
                 const map_menu::OpenMenu opened{event.menuName.c_str(), menu && menu->menuFlags.any(
                     RE::UI_MENU_FLAGS::kPausesGame, RE::UI_MENU_FLAGS::kModal, RE::UI_MENU_FLAGS::kUsesMenuContext,
                     RE::UI_MENU_FLAGS::kInventoryItemMenu, RE::UI_MENU_FLAGS::kUsesCursor)};
@@ -613,13 +638,12 @@ namespace fo76mm::realtime_pipboy {
         static MenuSink sink;
         ui->RegisterSink<RE::MenuOpenCloseEvent>(&sink);
         fusionui::Register(Surface::Get(), {"B21_PipboyGlance", false, false, false, false});
-        REL::Relocation<std::uintptr_t> holder{RE::VTABLE::PlayerCharacter[5]};
-        postUpdate = holder.write_vfunc(0x17, PostUpdateAnimationGraphManager);
-        spdlog::info("Pip-Boy glance: installed");
+        if (fusionframework::hooks::Install({ids::UpdateAnimationGraphManager, reinterpret_cast<void*>(&UpdateGraphs),
+                                             reinterpret_cast<void**>(&originalUpdateGraphs)}, "Pip-Boy glance"))
+            spdlog::info("Pip-Boy glance: installed");
     }
 
     bool HandleMapKey() {
-        if (!MapBridge::Get().OpensPipboy()) return false;
         switch (phase.load()) {
         case Phase::Raising:
         case Phase::Up: Lower(); return true;
@@ -636,7 +660,7 @@ namespace fo76mm::realtime_pipboy {
                      {player.noScreen, "no Pip-Boy screen"}, {player.powerArmor, "power armor"}, {player.pipboyOpen, "Pip-Boy open"},
                      {player.secondsSincePipboyClosed < kPipboyCloseSettleSecs, "Pip-Boy just closed"}})
                 if (on) why += why.empty() ? name : std::string(", ") + name;
-            spdlog::info("Pip-Boy glance: M ignored (the arm can't come up now: {})", why);
+            spdlog::info("Pip-Boy glance: press ignored (the arm can't come up now: {})", why);
             return true;
         }
         case Press::Raise: return Raise(GlanceFor(player));
@@ -645,6 +669,8 @@ namespace fo76mm::realtime_pipboy {
     }
 
     bool Raised() { return phase != Phase::Lowered; }
+
+    bool Lowering() { return phase == Phase::Lowering; }
 
     bool OnButton(const RE::ButtonEvent& event) {
         if (!Raised()) return false;
@@ -675,8 +701,7 @@ namespace fo76mm::realtime_pipboy {
         if (auto* queue = RE::UIMessageQueue::GetSingleton()) queue->AddMessage(kMenuName, RE::UI_MESSAGE_TYPE::kHide);
         if (switchedFromThird) {
             switchedFromThird = false;
-            static REL::Relocation<void (*)(RE::PlayerCamera*)> force3rd{ids::PlayerCameraForce3rdPerson};
-            if (auto* camera = RE::PlayerCamera::GetSingleton()) force3rd(camera);
+            if (auto* camera = RE::PlayerCamera::GetSingleton()) ReturnToThirdPerson(*camera);
         }
         spdlog::info("Pip-Boy glance: lowered");
     }

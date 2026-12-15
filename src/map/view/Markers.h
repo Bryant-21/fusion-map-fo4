@@ -28,7 +28,7 @@ namespace fo76mm::view {
         std::string favoriteKey, destination, activity, pinCategory;
         std::string locationCategory;
         std::string town;  // set on the one marker that names its town on the far map
-        bool hostile = false, companion = false, pet = false, detected = false, dead = false, vendor = false;
+        bool hostile = false, neutral = false, companion = false, pet = false, detected = false, dead = false, vendor = false;
         bool seen = true;  // an NPC the player has line of sight to; sent only for the minimap's sight filter
         double deg = 0;  // an NPC's heading, as the player's
         int level = 0, stars = 0;
@@ -46,7 +46,7 @@ namespace fo76mm::view {
     };
 
     struct ActorFilters {
-        bool friendly = true, enemies = true, companions = true, legendaryOnly = false, detectedOnly = false;
+        bool friendly = true, neutral = true, enemies = true, companions = true, legendaryOnly = false, detectedOnly = false;
         bool corpses = true, vendors = true;
     };
 

@@ -383,36 +383,24 @@ namespace fo76mm::ui {
 
         void DrawTrail(ImDrawList* list, UiState& s, const MapState& model, view::Viewport vp, const view::Palette& palette) {
             if (!model.preferences->showTrail || model.trail->world != s.world->id || model.nuke->active) return;
-            const int end = static_cast<int>(s.trailReplay ? s.trailCursor : s.trailTo);
+            const double end = s.trailReplay ? s.trailCursor : s.trailTo;
+            const auto scale = static_cast<float>(std::max(1.0, vp.height / 1080));
             if (s.view.live || s.trailView.live || s.seenTrail != model.trail || s.trailRenderedFrom != s.trailFrom || s.trailRenderedTo != end ||
                 s.trailView.s != s.view.s || s.trailView.tx != s.view.tx ||
                 s.trailView.ty != s.view.ty || s.trailViewport.width != vp.width || s.trailViewport.height != vp.height) {
-                s.trailLines = s.trailSelection.empty() ? std::vector<view::TrailLine>{} :
-                    view::TrailLines(std::span(s.trailSelection).subspan(s.trailFrom, end - s.trailFrom + 1), s.view, vp);
+                s.trailLines = view::TrailLines(s.trailSelection, s.trailFrom, end, s.view, vp, scale);
                 s.seenTrail = model.trail;
                 s.trailView = s.view;
                 s.trailViewport = vp;
                 s.trailRenderedFrom = s.trailFrom;
                 s.trailRenderedTo = end;
             }
-            for (const auto& line : s.trailLines) {
-                const ImVec2 a{static_cast<float>(line.ax), static_cast<float>(line.ay)};
-                const ImVec2 b{static_cast<float>(line.bx), static_cast<float>(line.by)};
-                list->AddLine(a, b, IM_COL32(12, 16, 18, 210), 4.0F);
-                list->AddLine(a, b, Col(palette.bright, 0.8F), 2.0F);
-            }
+            DrawTrailLine(list, s.trailLines, palette.bright, scale);
             if (s.trailReplay && !s.trailSelection.empty()) {
-                auto point = s.trailSelection[static_cast<std::size_t>(s.trailCursor)];
-                const auto next = static_cast<std::size_t>(s.trailCursor) + 1;
-                if (next < s.trailSelection.size() && !s.trailSelection[next].start) {
-                    const auto& b = s.trailSelection[next];
-                    const double fraction = s.trailCursor - std::floor(s.trailCursor);
-                    point.x += static_cast<float>((b.x - point.x) * fraction);
-                    point.y += static_cast<float>((b.y - point.y) * fraction);
-                }
+                const auto point = view::TrailAt(s.trailSelection, s.trailCursor);
                 const auto at = ToScreen(s.view, point.x, point.y);
-                list->AddCircleFilled(at, 7, IM_COL32(12, 16, 18, 240));
-                list->AddCircleFilled(at, 4, Col(palette.bright));
+                list->AddCircleFilled(at, 7 * scale, IM_COL32(12, 16, 18, 240));
+                list->AddCircleFilled(at, 4 * scale, Col(palette.bright));
             }
         }
 
@@ -850,7 +838,7 @@ namespace fo76mm::ui {
         vis.playerWorld = s.world ? s.world->playerWorld : true;
         vis.discovery = model.discovery.get();
         const auto& prefs = *model.preferences;
-        vis.actors = {prefs.friendly, prefs.enemies, prefs.companions, prefs.legendaryOnly, prefs.detectedOnly, prefs.corpses, prefs.vendors};
+        vis.actors = {prefs.friendly, prefs.neutral, prefs.enemies, prefs.companions, prefs.legendaryOnly, prefs.detectedOnly, prefs.corpses, prefs.vendors};
         vis.locationCategories = prefs.locationCategories;
         if (s.world && s.world->id.starts_with("interior:")) vis.floor = model.floors.shown;
         vis.doors = prefs.interiorDoors || !s.world || !s.world->id.starts_with("interior:");
