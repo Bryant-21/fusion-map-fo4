@@ -61,7 +61,7 @@ ScreenshotConfig CurrentConfig()
     return result;
 }
 
-bool LegacyProviderLoaded()
+bool ProviderLoaded()
 {
     return ::GetModuleHandleW(L"B21_TalesFromAppalachia.dll") != nullptr;
 }
@@ -198,6 +198,7 @@ std::optional<PhotoPixels> Decode(const std::filesystem::path& path, int width, 
 
 nlohmann::json Send(std::uint32_t operation)
 {
+    if (!ProviderLoaded()) return {};
     return Request(operation, [](Query& query) {
         const auto* messaging = F4SE::GetMessagingInterface();
         return messaging && messaging->Dispatch(kMessageType, &query, sizeof(query), "B21_TalesFromAppalachia");
@@ -206,11 +207,13 @@ nlohmann::json Send(std::uint32_t operation)
 
 bool Available()
 {
+    const bool loaded = ProviderLoaded();
+    if (!loaded) return false;
     const auto provider = ProbeProvider([](Query& query) {
         const auto* messaging = F4SE::GetMessagingInterface();
         return messaging && messaging->Dispatch(kMessageType, &query, sizeof(query), "B21_TalesFromAppalachia");
     });
-    return ResolveAvailability(provider, LegacyProviderLoaded());
+    return ResolveAvailability(provider, loaded);
 }
 
 bool OpenPhotoMode()
@@ -225,7 +228,7 @@ nlohmann::json Snapshot()
 {
     auto result = Send(kCatalogOperation);
     if (!result.is_object()) {
-        if (LegacyProviderLoaded()) return LegacySnapshot();
+        if (ProviderLoaded()) return LegacySnapshot();
         return {{"providerAvailable", false}, {"available", false}, {"photos", nlohmann::json::array()}};
     }
     result["providerAvailable"] = true;
