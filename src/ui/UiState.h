@@ -35,6 +35,9 @@ namespace fo76mm::ui {
         bool liveExpected = false, liveEntered = false;   // the map just opened and is going live; the world is in map mode
         double liveGround = 0;                  // eased ground height under the screen centre
         const WorldState* liveGroundWorld = nullptr;
+        double countryScale = 0;                // the country's zoom, kept while the game runs; its centre is the player
+        bool regions = false;                   // the Regions window is open
+        double regionsX = 0, regionsY = 0, regionsScale = 0;  // its centre in atlas cells, and pixels to a cell
 
         std::shared_ptr<const WorldState> world;             // the world the state below belongs to
         std::shared_ptr<const std::vector<Pin>> pins;
@@ -97,10 +100,10 @@ namespace fo76mm::ui {
         int resultCursor = -1, resultStep = 0;  // highlighted row (-1: none) and pending ↑/↓ presses
         float resultsX = 0, resultsY = 0;
 
-        enum class OptionsPage { Appearance, Layers, Actors, Gameplay, Minimap, Realtime };
+        enum class OptionsPage { Appearance, Layers, Actors, Gameplay, Minimap, Realtime, Journey };
         OptionsPage optionsPage = OptionsPage::Appearance;
         // Fusion Settings > Fusion Map: its sub-pages in the settings sidebar.
-        enum class SettingsPage { General, FullMap, PipboyMap, Minimap, Markers, Npcs, Travel };
+        enum class SettingsPage { General, FullMap, PipboyMap, Minimap, Markers, Npcs, Journey, Travel };
         SettingsPage settingsPage = SettingsPage::General;
         bool settingsScrollTop = false;
         bool focusOptions = false, revealOptionsFocus = false;

@@ -46,6 +46,8 @@ namespace fo76mm::ui {
     view::Viewport ViewportOf(const fusionui::FrameContext& frame);
     void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
                        const view::Palette& palette, float alpha = 1.0F);
+    // A B21_Teams member's portrait with a thin outline; false when the marker has none (it takes the actor icon).
+    bool DrawTeamPortrait(MapClient& client, ImDrawList* list, const view::Marker& m, ImVec2 center, float size, float alpha = 1.0F);
     // Pins and activity/quest shapes; other symbols come from the icon atlas.
     bool DrawBuiltinIcon(ImDrawList* list, std::string_view sym, ImVec2 center, float size, float alpha = 1.0F,
                          std::string_view colorblindPalette = "off", bool tracked = true, bool mainQuest = false);

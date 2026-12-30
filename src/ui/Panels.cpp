@@ -107,8 +107,8 @@ namespace fo76mm::ui::panel {
         auto* list = ImGui::GetWindowDrawList();
         if (fusionui::kit::ItemNavFocused()) list->AddRect(at, {at.x + size.x, at.y + size.y}, fusionui::kit::Accent());
         const float y = at.y + 8 * px;
-        list->AddText({at.x, y}, on ? fusionui::kit::Accent() : kToggleOff, box);
-        list->AddText({at.x + boxWidth, y}, on ? theme::Ink() : kToggleOff, label, ImGui::FindRenderedTextEnd(label));
+        list->AddText({at.x, y}, on ? fusionui::kit::Accent() : theme::Muted(kToggleOff), box);
+        list->AddText({at.x + boxWidth, y}, on ? theme::Ink() : theme::Muted(kToggleOff), label, ImGui::FindRenderedTextEnd(label));
         ImGui::PopFont();
         return pressed;
     }

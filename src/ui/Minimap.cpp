@@ -11,6 +11,7 @@
 #include "map/MapPackLoader.h"
 #include "map/MapPreferences.h"
 #include "map/MarkerList.h"
+#include "ui/CountryMap.h"
 #include "ui/TopographyRenderer.h"
 #include "ui/UiText.h"
 
@@ -136,6 +137,7 @@ namespace fo76mm::ui {
             const auto palette = view::MarkerPalette(marker, visibility, context);
             const auto alpha = view::FloorAlpha(marker, visibility);
             if (marker.kind == view::MarkerKind::Actor) {
+                if (DrawTeamPortrait(client, list, marker, at, size * 0.9F, alpha)) return;
                 std::string_view shape = "icon";
                 if (choices && !marker.dead) {
                     const auto& p = choices->preferences;
@@ -192,6 +194,8 @@ namespace fo76mm::ui {
                 interior::Surface captured;
                 const auto* live = style == "live" && outdoors ? client.ExteriorTexture(captured) : nullptr;
                 if (!live) return;
+                for (auto* x : {&captured.left, &captured.loadedLeft, &captured.loadedRight}) *x += world.localX;
+                for (auto* y : {&captured.top, &captured.loadedTop, &captured.loadedBottom}) *y += world.localY;
                 const double left = std::max(captured.loadedLeft, captured.left);
                 const double right = std::min(captured.loadedRight, captured.left + captured.width);
                 const double top = std::min(captured.loadedTop, captured.top);
@@ -204,12 +208,34 @@ namespace fo76mm::ui {
                     captured.realistic ? IM_COL32_WHITE : fusionui::common::HudColor(),
                     (left - captured.left) / unitsPerPixelX, (captured.top - top) / unitsPerPixelY, captured.pixelsX, captured.pixelsY);
             };
+            if (IsCountry(world.image)) {
+                const double left = world.worldBounds.left / country::kCell, top = -world.worldBounds.top / country::kCell;
+                const auto part = [&](const fusionui::Texture& image, const country::Rect& piece, const country::Rect& uv) {
+                    const double w = (uv.right - uv.left) * image.width, h = (uv.bottom - uv.top) * image.height;
+                    constexpr double pixels = country::kPixelsPerCell;
+                    fill(image, projection.Reframe((piece.left - left) * pixels, (piece.top - top) * pixels, (piece.right - piece.left) * pixels / w,
+                                                   (piece.bottom - piece.top) * pixels / h),
+                         w, h, IM_COL32_WHITE, uv.left * image.width, uv.top * image.height, image.width, image.height);
+                };
+                const double x = left + projection.px / country::kPixelsPerCell, y = top + projection.py / country::kPixelsPerCell;
+                const double reach = projection.range / country::kCell * std::numbers::sqrt2;
+                const auto flags = std::exchange(list->Flags, list->Flags & ~ImDrawListFlags_AntiAliasedFill);  // soft edges show between tiles
+                client.VisitCountry({x - reach, y - reach, x + reach, y + reach},
+                                    projection.radius / projection.range * country::kCell / fusionui::kit::UiScale(), part);
+                for (const auto& map : world.availableMaps)
+                    if (map.right > map.left && map.left < x + reach && map.right > x - reach && map.top < y + reach && map.bottom > y - reach &&
+                        !map.image.starts_with(MapPackLoader::kDrawnPrefix))
+                        if (const auto* image = client.MapTexture(map.image, false))
+                            part(*image, {map.left, map.top, map.right, map.bottom}, {map.u0, map.v0, map.u1, map.v1});
+                list->Flags = flags;
+                liveOver();
+                return 1;
+            }
             if (outdoors && style == "realistic") {
                 topo::Bounds drawn;
                 if ((texture = client.RealisticTexture(drawn))) reframe(drawn);
             }
-            // A relief minimap style, or a world with no map image: its topography (that world in the map's style
-            // when it is one, else Relief Atlas).
+            // Prefer explicit terrain styles over the world's default relief.
             const bool reliefStyle = outdoors && topo::StyleIndex(style) >= 0;
             const topo::Terrain* terrain = nullptr;
             if (!texture && (reliefStyle || world.image.starts_with(MapPackLoader::kDrawnPrefix)) && (terrain = client.Topography()) &&
@@ -222,7 +248,8 @@ namespace fo76mm::ui {
             if (terrain && mini::ClipToMap(boundary, projection, width, height).size() >= 3) {
                 auto shading = *client.Model().config;
                 if (reliefStyle) shading.mapMode = style;
-                else if (topo::StyleIndex(shading.mapMode) < 0) shading.mapMode = topo::Styles[0].id;
+                else if (topo::StyleIndex(shading.mapMode) < 0)
+                    shading.mapMode = topo::DefaultTerrainStyle(world.worldspace, world.terrainPlugin);
                 shaded = PushTopographicShader(list, *texture, *terrain, shading);
             }
             fill(*texture, projection, width, height, tint, 0, 0, width, height);
@@ -342,7 +369,9 @@ namespace fo76mm::ui {
             smooth.px = std::lerp(smooth.px, player.px, ease);
             smooth.py = std::lerp(smooth.py, player.py, ease);
             smooth.deg += std::remainder(player.deg - smooth.deg, 360.0) * ease;
-            const double heading = northUp ? 0 : smooth.deg;
+            smooth.view += std::remainder(player.view - smooth.view, 360.0) * ease;
+            // Turned with the camera, as the compass is: a third-person body may face elsewhere.
+            const double heading = northUp ? 0 : smooth.view;
             const float icon = scale * icons;
             const mini::Projection projection{smooth.px, smooth.py, heading, unitsX, unitsY, radius - 3 * scale, range};
             const auto boundary = mini::Boundary(projection.radius, shape);

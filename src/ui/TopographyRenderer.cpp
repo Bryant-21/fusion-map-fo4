@@ -36,14 +36,19 @@ float lineAt(float h, float every, float width) {
 float3 blend3(float3 a, float3 b, float3 c, float t) { return t < .55 ? lerp(a, b, t / .55) : lerp(b, c, (t - .55) / .45); }
 float4 main(PS i) : SV_Target {
     float2 p = i.uv;
+    bool grayscale = style < 0;
     float4 t = terrain.Sample(sampleTerrain, p);
     if (t.a < .95) {
         float hatch = step(.85, frac((i.pos.x + i.pos.y) / 18));
+        if (grayscale) return float4((.07 + .025 * hatch).xxx, i.col.a);
         return float4(lerp(float3(.13,.17,.14), float3(.19,.23,.19), hatch), i.col.a);
     }
     float h = heightAt(p);
-    float dx = (heightAt(p + float2(texel.x,0)) - heightAt(p - float2(texel.x,0))) / (2 * stepSize);
-    float dy = (heightAt(p + float2(0,texel.y)) - heightAt(p - float2(0,texel.y))) / (2 * stepSize);
+    // At atlas scale a single pixel spans several height samples.
+    float2 stride = grayscale ? max(1, fwidth(p) * .75 / texel) : float2(1,1);
+    float2 delta = texel * stride;
+    float dx = (heightAt(p + float2(delta.x,0)) - heightAt(p - float2(delta.x,0))) / (2 * stepSize * stride.x);
+    float dy = (heightAt(p + float2(0,delta.y)) - heightAt(p - float2(0,delta.y))) / (2 * stepSize * stride.y);
     float3 normal = normalize(float3(-dx * relief, -dy * relief, 1));
     float3 sun = normalize(float3(sin(angle), -cos(angle), .85));
     float shade = clamp(.62 + .49 * dot(normal, sun), .22, 1.12);
@@ -55,7 +60,13 @@ float4 main(PS i) : SV_Target {
     float lines = max(thin * .36, thick * .70) * contours;
     float waterLines = max(thin * .25, thick * .45) * bathy * contours;
     float3 color, sea, ink;
-    if (style == 0) {
+    if (grayscale) {
+        color = ((.38 + .54 * sqrt(elev)) * shade).xxx;
+        sea = lerp(.18, .055, sqrt(depth)).xxx;
+        ink = float3(.11,.11,.11);
+        lines *= .18;
+        waterLines *= .3;
+    } else if (style == 0) {
         color = blend3(float3(.44,.60,.42),float3(.72,.75,.53),float3(.91,.85,.67),elev) * shade;
         sea = lerp(float3(.31,.53,.54),float3(.10,.25,.31),sqrt(depth)); ink = float3(.18,.25,.17);
     } else if (style == 1) {
@@ -84,6 +95,7 @@ float4 main(PS i) : SV_Target {
     color = lerp(color, lerp(sea, seaInk, waterLines), wet);
     float coast = (1 - smoothstep(.025,max((abs(ddx(t.b)) + abs(ddy(t.b))) * 1.8,.026),abs(t.b - .5))) * shore;
     float3 coastInk = style == 2 ? float3(.65,.93,.79) : (style == 4 ? float3(.84,.91,.79) : float3(.20,.34,.28));
+    if (grayscale) coastInk = float3(.65,.65,.65);
     return float4(saturate(lerp(color, coastInk, coast * .8)), i.col.a);
 }
 )";
@@ -135,14 +147,15 @@ float4 main(PS i) : SV_Target {
 
     bool PushTopographicShader(ImDrawList* list, const fusionui::Texture& texture, const topo::Terrain& terrain,
                                const ConfigState& config) {
-        if (!texture || topo::StyleIndex(config.mapMode) < 0) return false;
+        const int style = topo::StyleIndex(config.mapMode);
+        if (!texture || (style < 0 && config.mapMode != topo::kSkyrimRelief)) return false;
         ComPtr<ID3D11Device> device;
         texture.srv->GetDevice(&device);
         if (!Ensure(device.Get())) return false;
         const Constants constants{{1.0F / terrain.width, 1.0F / terrain.height}, {terrain.minHeight, terrain.maxHeight},
             static_cast<float>(config.topoInterval >= 8 ? config.topoInterval : terrain.interval),
             static_cast<float>(config.topoRelief), static_cast<float>(config.topoLight * 0.0174532925199433), terrain.waterLevel,
-            terrain.step, topo::StyleIndex(config.mapMode), config.topoContours ? 1.0F : 0.0F,
+            terrain.step, style, config.topoContours ? 1.0F : 0.0F,
             config.topoCoast ? 1.0F : 0.0F, config.topoUnderwater ? 1.0F : 0.0F};
         list->AddCallback(&Bind, const_cast<Constants*>(&constants), sizeof(constants));
         return true;

@@ -12,6 +12,7 @@ namespace fo76mm::topo {
         std::string world, plugin;
         std::uint32_t object = 0;
         Bounds bounds;
+        bool overview = false;
         bool operator==(const Request& other) const;
     };
     struct Raster {

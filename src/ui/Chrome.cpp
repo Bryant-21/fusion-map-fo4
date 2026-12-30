@@ -6,8 +6,11 @@
 #include "fusionui/Kit.h"
 #include "fusionui/fo4/Hud.h"
 #include "ui/Theme.h"
+#include "ui/TopographyRenderer.h"
 #include "ui/MapClient.h"
+#include "ui/CountryMap.h"
 #include "ui/NativeDispatch.h"
+#include "ui/Shortcuts.h"
 #include "ui/UiText.h"
 
 #include <imgui.h>
@@ -92,8 +95,133 @@ namespace fo76mm::ui {
             return pressed;
         }
 
+        // Drag or left stick moves the atlas; the wheel, the map's zoom keys and the Pip-Boy's right stick zoom it.
+        void MoveRegions(MapClient& client, UiState& s, const fusionui::FrameContext& f, ImVec2 middle, bool held, const country::Rect& reach,
+                         double closest) {
+            const auto& io = ImGui::GetIO();
+            const float px = Px(f);
+            if (held && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 6 * px)) {
+                s.regionsX -= io.MouseDelta.x / s.regionsScale;
+                s.regionsY -= io.MouseDelta.y / s.regionsScale;
+            }
+            const auto stick = [](float v) { return std::abs(v) > 0.2F ? v : 0.0F; };
+            if (!client.IsPipboy()) {
+                s.regionsX += stick(f.leftStickX) * 1000 * px * f.deltaSeconds / s.regionsScale;
+                s.regionsY -= stick(f.leftStickY) * 1000 * px * f.deltaSeconds / s.regionsScale;
+            }
+            const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+            double steps = hovered ? io.MouseWheel : 0;
+            for (const char* key : {"MapZoomInPad", "MapZoomIn", "MapZoomInKeypad"}) steps += shortcuts::Pressed(key, true);
+            for (const char* key : {"MapZoomOutPad", "MapZoomOut", "MapZoomOutKeypad"}) steps -= shortcuts::Pressed(key, true);
+            if (client.IsPipboy()) steps += stick(f.rightStickY) * 8 * f.deltaSeconds;
+            if (steps != 0) {
+                const double x = hovered ? io.MousePos.x - middle.x : 0, y = hovered ? io.MousePos.y - middle.y : 0;
+                const double before = s.regionsScale;
+                s.regionsScale = std::clamp(before * std::pow(1.2, steps), std::min(closest, 0.5 * px), 48.0 * px);
+                s.regionsX += x / before - x / s.regionsScale;
+                s.regionsY += y / before - y / s.regionsScale;
+            }
+            s.regionsX = std::clamp(s.regionsX, reach.left, reach.right);
+            s.regionsY = std::clamp(s.regionsY, reach.top, reach.bottom);
+        }
+
+        bool DrawRegions(MapClient& client, UiState& s, const fusionui::FrameContext& f) {
+            double left = 0, right = 0, top = 0, bottom = 0;
+            int count = 0;
+            const WorldState::MapRef* open = nullptr;
+            for (const auto& map : s.world->availableMaps) {
+                if (IsCountry(map.image)) open = &map;
+                if (map.right <= map.left || map.bottom <= map.top) continue;
+                ++count;
+                left = std::min(left, map.left);
+                right = std::max(right, map.right);
+                top = std::min(top, map.top);
+                bottom = std::max(bottom, map.bottom);
+            }
+            if (count < 2 && !open) return false;
+            ImGui::SameLine();
+            ImGui::SetCursorPosY(6 * Px(f));
+            ImGui::PushFont(theme::Fonts().bold, Text(18));
+            const bool hotkey = !client.IsPipboy() && !s.nukeCandidate && !ImGui::GetIO().WantTextInput &&
+                                !s.popupOpenLastFrame && !OpenOverlays(s) && shortcuts::Pressed("MapRegions");
+            if (theme::Button(i18n::Text("Regions").c_str(), {89 * Px(f), 42 * Px(f)}, !s.nukeCandidate) || hotkey)
+                ImGui::OpenPopup("##regions");
+            ImGui::SetNextWindowPos({f.width / 2.f, f.height / 2.f}, ImGuiCond_Always, {.5f, .5f});
+            if (ImGui::BeginPopup("##regions", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                s.regions = true;
+                const auto& player = *client.Model().player;
+                if (open && player.region) {
+                    left = std::min(left, player.region->first - 32);
+                    right = std::max(right, player.region->first + 32);
+                    top = std::min(top, player.region->second - 32);
+                    bottom = std::max(bottom, player.region->second + 32);
+                }
+                const double whole = std::min(.8 * f.width / (right - left), .79 * f.height / (bottom - top));
+                const ImVec2 pane = open ? ImVec2{.8f * f.width, .79f * f.height}
+                                         : ImVec2{float((right - left) * whole), float((bottom - top) * whole)};
+                if (ImGui::IsWindowAppearing()) {
+                    s.regionsX = (left + right) / 2;
+                    s.regionsY = (top + bottom) / 2;
+                    s.regionsScale = open ? whole * .96 : whole;
+                }
+                const auto origin = ImGui::GetCursorScreenPos();
+                const ImVec2 end{origin.x + pane.x, origin.y + pane.y};
+                const AtlasView view{{origin.x + pane.x / 2, origin.y + pane.y / 2}, s.regionsX, s.regionsY, s.regionsScale};
+                auto* draw = ImGui::GetWindowDrawList();
+                const auto show = [&](const WorldState::MapRef& map) {
+                    Native("fullScreenMapCycleWorld", nlohmann::json{{"direction", 0}, {"world", s.world->id}, {"target", map.id}}.dump());
+                    ImGui::CloseCurrentPopup();
+                };
+                const bool dragged = ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                                     ImGui::GetIO().MouseDragMaxDistanceSqr[0] > 36 * Px(f) * Px(f);
+                ImGui::SetNextItemAllowOverlap();
+                if (ImGui::InvisibleButton("##atlas", pane) && !dragged && open) show(*open);
+                bool held = ImGui::IsItemActive();
+                draw->PushClipRect(origin, end, true);
+                DrawCountryMap(client, draw, *s.world, view, origin, end);
+                const float icon = std::max(1.f, 1.25f * Px(f));
+                ImVec2 at{};
+                if (player.region) at = view.Screen(player.region->first, player.region->second);
+                for (const auto& map : s.world->availableMaps) {
+                    if (map.right <= map.left || map.bottom <= map.top) continue;
+                    const auto from = view.Screen(map.left, map.top), to = view.Screen(map.right, map.bottom);
+                    const ImVec2 a{std::max(from.x, origin.x), std::max(from.y, origin.y)}, b{std::min(to.x, end.x), std::min(to.y, end.y)};
+                    if (b.x - a.x < 1 || b.y - a.y < 1) continue;
+                    ImGui::SetCursorScreenPos(a);
+                    if (ImGui::InvisibleButton(map.id.c_str(), {b.x - a.x, b.y - a.y}, ImGuiButtonFlags_EnableNav) && !dragged) show(map);
+                    held |= ImGui::IsItemActive();
+                    if (map.id == s.world->id) ImGui::SetItemDefaultFocus();
+                    const bool hovered = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);
+                    const auto accent = fusionui::kit::Accent();
+                    draw->AddRect(from, to, hovered || map.id == s.world->id ? accent : IM_COL32(175, 185, 176, 220), 0, 0, hovered ? 3.f : 1.5f);
+                    const auto size = ImGui::CalcTextSize(map.title.c_str());
+                    const auto fit = std::min({1.f, (b.x - a.x - 8) / std::max(1.f, size.x),
+                                               (b.y - a.y - 6) / std::max(1.f, size.y)});
+                    if (fit < .55f) {
+                        if (hovered) ImGui::SetTooltip("%s", map.title.c_str());
+                        continue;
+                    }
+                    ImVec2 pos{(a.x + b.x - size.x * fit) / 2, (a.y + b.y - size.y * fit) / 2};
+                    if (player.region && std::abs(at.x - (a.x + b.x) / 2) < size.x * fit / 2 + 18 * icon &&
+                        std::abs(at.y - (a.y + b.y) / 2) < size.y * fit / 2 + 18 * icon)
+                        pos.y = at.y < (a.y + b.y) / 2 ? at.y + 18 * icon : at.y - 18 * icon - size.y * fit;
+                    draw->AddRectFilled({pos.x - 4, pos.y - 3}, {pos.x + size.x * fit + 4, pos.y + size.y * fit + 3}, IM_COL32(5, 12, 15, 235));
+                    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * fit, pos, hovered || map.id == s.world->id ? accent : IM_COL32_WHITE, map.title.c_str());
+                }
+                if (player.region) DrawPlayerIcon(draw, at, player.deg, MakePaletteContext(s, client.Model()).pip, icon);
+                draw->PopClipRect();
+                constexpr double kReach = 512;
+                const country::Rect reach{open ? left - kReach : left, open ? top - kReach : top, open ? right + kReach : right,
+                                          open ? bottom + kReach : bottom};
+                MoveRegions(client, s, f, view.at, held, reach, whole);
+                ImGui::EndPopup();
+            }
+            ImGui::PopFont();
+            return true;
+        }
+
         // Returns where the status line goes (under the region picker).
-        ImVec2 DrawHeader(UiState& s, const MapState& model, const fusionui::FrameContext& f, bool pipboy) {
+        ImVec2 DrawHeader(MapClient& client, UiState& s, const MapState& model, const fusionui::FrameContext& f, bool pipboy) {
             const float px = Px(f);
             const auto& fonts = theme::Fonts();
             const auto& maps = s.world->availableMaps;
@@ -113,18 +241,24 @@ namespace fo76mm::ui {
                 // its pages.
                 const bool floors = model.interiorView && model.floors.count > 1;  // the triggers change floor
                 const bool pad = fusionui::kit::ActiveDevice() == FUSIONUI_DEVICE_GAMEPAD && !pipboy && !floors;
-                const auto prevPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly;
-                const auto nextPad = pipboy || floors ? fusionui::kit::kNoPad : FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly;
+                const auto prevPad = pipboy || floors ? fusionui::kit::kNoPad : shortcuts::PadGlyph("MapPreviousPad");
+                const auto nextPad = pipboy || floors ? fusionui::kit::kNoPad : shortcuts::PadGlyph("MapNextPad");
                 if (!switcher) ImGui::Dummy({0, arrow.y});
                 else if (theme::Button(pad ? "##prev" : "\xE2\x80\xB9##prev", arrow, canCycle, prevPad)) CycleWorld(s, model, -1);
                 ImGui::PopFont();
                 ImGui::SameLine(0, switcher ? -1.0F : 0.0F);
                 ImGui::PushFont(fonts.bold, Text(30));
                 // The slots are as wide as their widest possible text, so cycling never moves the arrows or the box edge.
-                const float titleWidth = ImGui::CalcTextSize(s.world->title.c_str()).x;
+                float titleWidth = ImGui::CalcTextSize(s.world->title.c_str()).x;
                 float titleSlot = titleWidth;
                 if (switcher)
                     for (const auto& map : maps) titleSlot = std::max(titleSlot, ImGui::CalcTextSize(map.title.c_str()).x);
+                if (titleSlot > 252 * px && std::ranges::any_of(maps, [](const auto& m) { return m.right > m.left; })) {
+                    ImGui::PopFont();
+                    ImGui::PushFont(fonts.bold, Text(30) * 252 * px / titleSlot);
+                    titleWidth = ImGui::CalcTextSize(s.world->title.c_str()).x;
+                    titleSlot = 252 * px;
+                }
                 titleSlot = std::ceil(titleSlot);
                 const float titleX = ImGui::GetCursorPosX();
                 ImGui::SetCursorPosX(titleX + std::floor((titleSlot - titleWidth) / 2));
@@ -138,7 +272,9 @@ namespace fo76mm::ui {
                     if (theme::Button(pad ? "##next" : "\xE2\x80\xBA##next", arrow, canCycle, nextPad)) CycleWorld(s, model, 1);
                     ImGui::PopFont();
                 }
-                if (switcher && maps.size() > 1) {
+                s.regions = false;
+                const bool regions = !model.interiorView && DrawRegions(client, s, f);
+                if (switcher && !regions && maps.size() > 1) {
                     ImGui::SameLine();
                     ImGui::PushFont(fonts.regular, Text(17));
                     float counterSlot = 0;
@@ -158,23 +294,27 @@ namespace fo76mm::ui {
                     ImGui::PopFont();
                 }
             }
+            const float pickerRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
             const ImVec2 statusAnchor{ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + ImGui::GetWindowHeight() + 5 * px};
             ImGui::End();
             ImGui::PopStyleVar(3);
             ImGui::PopStyleColor();
 
             if (!model.nuke->active && !DestinationPickActive(model)) {
-                const float searchWidth = 380 * px, searchHeight = 38 * px;
+                const float searchHeight = 38 * px;
+                const float available = f.width - pickerRight - (pipboy ? 52 : 114) * px;
+                const float searchWidth = std::clamp(available, 175 * px, 380 * px);
                 ImGui::SetNextWindowPos({f.width - 40 * px, 28 * px}, ImGuiCond_Always, {1, 0});
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {24 * px, 0});
                 if (ImGui::Begin("##hudRight", nullptr, kBarFlags | ImGuiWindowFlags_NoBackground)) {
-                    ImGui::PushFont(fonts.regular, Text(18));
+                    const float toolsWidth = theme::Fo76() && searchWidth >= 380 * px ? 0 : 3 * 25 * px + 18 * px;
+                    const auto hint = i18n::Text("Search locations, quests, NPCs\xE2\x80\xA6");
+                    const float hintWidth = fonts.regular->CalcTextSizeA(Text(18), FLT_MAX, 0, hint.c_str()).x;
+                    const float room = searchWidth - toolsWidth - 20 * px;
+                    ImGui::PushFont(fonts.regular, Text(18) * std::clamp(room / std::max(1.f, hintWidth), 0.7f, 1.f));
                     ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::PanelFill());
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10 * px, (searchHeight - ImGui::GetTextLineHeight()) / 2});
-                    // The other styles' wider faces ran the text under the box's buttons: the field stops short of
-                    // them and the box's backing goes on under them.
-                    const float toolsWidth = theme::Fo76() ? 0 : 3 * 25 * px + 18 * px;
                     if (toolsWidth > 0) {
                         const ImVec2 box = ImGui::GetCursorScreenPos();
                         ImGui::GetWindowDrawList()->AddRectFilled({box.x + searchWidth - toolsWidth, box.y}, {box.x + searchWidth, box.y + searchHeight},
@@ -184,7 +324,7 @@ namespace fo76mm::ui {
                     // Esc closes the results and keeps the query (ImGui would revert the edit); the back handler does the rest.
                     if (ImGui::GetActiveID() == ImGui::GetID("##search") && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::ClearActiveID();
                     ImGui::SetNextItemAllowOverlap();  // the box's buttons sit on top of the box and must win the click
-                    const bool enter = ImGui::InputTextWithHint("##search", i18n::Text("Search locations, quests, NPCs\xE2\x80\xA6").c_str(), s.search, sizeof(s.search),
+                    const bool enter = ImGui::InputTextWithHint("##search", hint.c_str(), s.search, sizeof(s.search),
                                                                 ImGuiInputTextFlags_EnterReturnsTrue);
                     const bool hasQuery = std::string_view(s.search).find_first_not_of(" \t") != std::string_view::npos;
                     if (ImGui::IsItemEdited()) {
@@ -353,8 +493,9 @@ namespace fo76mm::ui {
                 hints.push_back({FUSIONUI_PAD_A, click.c_str(), s.hover ? select.c_str() : placeMarker.c_str()});
                 hints.push_back({FUSIONUI_PAD_RS, scroll.c_str(), zoom.c_str()});
             }
-            hints.push_back({FUSIONUI_PAD_START, "O", options.c_str()});
-            if (s.pipboyInput.back) hints.push_back({FUSIONUI_PAD_B, "Esc", back.c_str()});
+            const auto optionsKey = shortcuts::KeyText("MapOptions");
+            hints.push_back({shortcuts::Pad("MapOptionsPad"), optionsKey.c_str(), options.c_str()});
+            if (s.pipboyInput.back) hints.push_back({shortcuts::Pad("MapBackPad"), "Esc", back.c_str()});
             // Stage units under the footer's text scale.
             const float k = 0.75F * fusionui::kit::TextScale();
             fusionui::fo4::HintBarStyle style;
@@ -407,7 +548,7 @@ namespace fo76mm::ui {
                     const auto activityLabel = appalachia || zoneCount ? i18n::Format("WORLD ACTIVITY  {}", eventCount + zoneCount) + "###activity"
                                                                       : i18n::Text("QUESTS") + "###activity";
                     ImGui::PushFont(fonts.bold, 0.0F);
-                    const bool toggleActivities = theme::Button(activityLabel.c_str(), size, true, pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_X | fusionui::kit::kPadGlyphOnly);
+                    const bool toggleActivities = theme::Button(activityLabel.c_str(), size, true, pipboy ? fusionui::kit::kNoPad : shortcuts::PadGlyph("MapActivitiesPad"));
                     ImGui::PopFont();
                     if (toggleActivities) ToggleActivities(s, model);
                     focusFirst();
@@ -418,12 +559,12 @@ namespace fo76mm::ui {
                     }
                     if (model.interiorView && model.floors.count > 1) {
                         const auto& [count, shown] = model.floors;
-                        if (theme::Button("\xE2\x86\x93##floorDown", {0, size.y}, shown != 0, FUSIONUI_PAD_LT | fusionui::kit::kPadGlyphOnly)) StepFloor(model, "down");
+                        if (theme::Button("\xE2\x86\x93##floorDown", {0, size.y}, shown != 0, shortcuts::PadGlyph("MapPreviousPad"))) StepFloor(model, "down");
                         ImGui::SameLine();
                         const auto label = (shown < 0 ? i18n::Text("All floors") : i18n::Format("Floor {} of {}", shown + 1, count)) + "###floors";
                         if (theme::Button(label.c_str(), size)) StepFloor(model, "all");
                         ImGui::SameLine();
-                        if (theme::Button("\xE2\x86\x91##floorUp", {0, size.y}, shown != count - 1, FUSIONUI_PAD_RT | fusionui::kit::kPadGlyphOnly)) StepFloor(model, "up");
+                        if (theme::Button("\xE2\x86\x91##floorUp", {0, size.y}, shown != count - 1, shortcuts::PadGlyph("MapNextPad"))) StepFloor(model, "up");
                         ImGui::SameLine();
                     }
                     if (theme::Button(i18n::Text("Workshops").c_str(), size)) ToggleWorkshops(s);
@@ -454,10 +595,10 @@ namespace fo76mm::ui {
                             ImGui::SameLine();
                         }
                     }
-                    if (theme::Button(i18n::Text("Map Options").c_str(), size, true, FUSIONUI_PAD_START | fusionui::kit::kPadGlyphOnly)) ToggleOptions(s);
+                    if (theme::Button(i18n::Text("Map Options").c_str(), size, true, shortcuts::PadGlyph("MapOptionsPad"))) ToggleOptions(s);
                     ImGui::SameLine();
                 }
-                if (theme::Button(i18n::Text("Player").c_str(), size, model.player->show && !frozen, FUSIONUI_PAD_Y | fusionui::kit::kPadGlyphOnly))
+                if (theme::Button(i18n::Text("Player").c_str(), size, model.player->show && !frozen, shortcuts::PadGlyph("MapCenterPad")))
                     CenterPlayer(s, model, vp);
                 if (nuke || picking) focusFirst();
                 ImGui::SameLine();
@@ -470,8 +611,8 @@ namespace fo76mm::ui {
                     ImGui::SameLine();
                 }
                 // The Pip-Boy zooms with the right stick and keeps LB / RB.
-                const auto zoomOutPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_LB | fusionui::kit::kPadGlyphOnly;
-                const auto zoomInPad = pipboy ? fusionui::kit::kNoPad : FUSIONUI_PAD_RB | fusionui::kit::kPadGlyphOnly;
+                const auto zoomOutPad = pipboy ? fusionui::kit::kNoPad : shortcuts::PadGlyph("MapZoomOutPad");
+                const auto zoomInPad = pipboy ? fusionui::kit::kNoPad : shortcuts::PadGlyph("MapZoomInPad");
                 if (theme::Button("\xE2\x88\x92##zoomout", {size.y * fit, size.y}, !frozen, zoomOutPad))
                     view::ZoomAt(s.view, 1 / 1.3, vp.width / 2, vp.height / 2, vp, s.world->mapW, s.world->mapH);
                 ImGui::SameLine();
@@ -493,19 +634,19 @@ namespace fo76mm::ui {
                     // DrawPipboyHints replaces these prompts.
                 } else if (picking) {
                     const auto place = i18n::Text("Place destination"), cancel = i18n::Text("Cancel");
-                    const std::array prompts{P{FUSIONUI_PAD_A, "Click", place.c_str()}, P{FUSIONUI_PAD_B, "Esc", cancel.c_str()}};
+                    const std::array prompts{P{FUSIONUI_PAD_A, "Click", place.c_str()}, P{shortcuts::Pad("MapBackPad"), "Esc", cancel.c_str()}};
                     fusionui::kit::PromptBar(prompts, device, anchor);
                 } else if (nuke) {
                     const bool chosen = s.nukeCandidate.has_value();
                     const auto primary = chosen ? i18n::Text("Confirm target") : i18n::Text("Select target");
                     const auto secondary = chosen ? i18n::Text("Choose again") : i18n::Text("Cancel");
                     const std::array aim{P{FUSIONUI_PAD_A, chosen ? "Enter" : "Click", primary.c_str()},
-                                         P{FUSIONUI_PAD_B, "Esc", secondary.c_str()}};
+                                         P{shortcuts::Pad("MapBackPad"), "Esc", secondary.c_str()}};
                     promptBar(aim);
                 } else if (pad) {
                     const auto select = i18n::Text("Select"), back = i18n::Text("Back"), cursor = i18n::Text("Cursor"),
                                pan = i18n::Text("Pan"), navigate = i18n::Text("Navigate");
-                    const std::array gamepad{P{FUSIONUI_PAD_A, "", select.c_str()}, P{FUSIONUI_PAD_B, "", back.c_str()},
+                    const std::array gamepad{P{FUSIONUI_PAD_A, "", select.c_str()}, P{shortcuts::Pad("MapBackPad"), "", back.c_str()},
                                              P{FUSIONUI_PAD_RS, "", cursor.c_str()}, P{FUSIONUI_PAD_LS, "", pan.c_str()},
                                              P{FUSIONUI_PAD_DPAD_UP, "", navigate.c_str()}};
                     promptBar(gamepad);
@@ -520,7 +661,7 @@ namespace fo76mm::ui {
                 }
                 // The row never wraps: on a narrow screen (1280x800, 4:3) it shrinks until the buttons and prompts fit.
                 const float room = anchor.x - 40 * px, used = buttonsRight - 40 * px + (promptsWidth > 0 ? 22 * px + promptsWidth : 0);
-                s.footerFit = style::FooterFit(fit, room, used);
+                s.footerFit = style::FooterFit(fit, room, used, Text(12));
                 ImGui::PopFont();
                 ImGui::PopFont();
             }
@@ -605,7 +746,7 @@ namespace fo76mm::ui {
         // The gallery draws its own hints and the respawn choice its own panel.
         if (!s.world || s.galleryOpen || RespawnActive(model)) return;
         const bool pipboy = client.IsPipboy();
-        const ImVec2 statusAnchor = DrawHeader(s, model, frame, pipboy);
+        const ImVec2 statusAnchor = DrawHeader(client, s, model, frame, pipboy);
         if (s.resultsOpen) s.options = false;
         // Static text over the map belongs to the canvas layer, under every panel.
         ImGui::Begin("##canvas");

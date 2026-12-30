@@ -34,8 +34,12 @@ namespace fo76mm {
             // Pins have no height; the player's makes the compass show horizontal distance.
             const auto& at = player->data.location;
             const auto* cell = player->GetParentCell();
+            // The country's pins are kept in atlas units.
+            const auto& registry = MapRegistry::Get();
+            const bool country = cell && cell->IsExterior() && registry.IsCountry(registry.ForWorldspace(cell->worldSpace));
+            const auto offset = country ? registry.AtlasOffset(cell->worldSpace) : std::nullopt;
             for (const auto& pin : *Get().Compass(cell ? cell->GetFormID() : 0, [&] { return PlayerRegion(*player); })) {
-                const FUSIONHUD_CompassPoint point{sizeof(point), pin.x, pin.y, at.z, "fo4_PlayerSet", pin.name.c_str()};
+                const FUSIONHUD_CompassPoint point{sizeof(point), pin.x - (offset ? offset->first : 0), pin.y - (offset ? offset->second : 0), at.z, "fo4_PlayerSet", pin.name.c_str()};
                 sink->add(sink->host, &point);
             }
         };

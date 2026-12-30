@@ -37,7 +37,7 @@ namespace fo76mm::ui {
             Native("fullScreenMapRespawn", nlohmann::json{{"op", "select"}, {"id", id}}.dump());
         }
 
-        bool Choice(const char* id, const std::string& label, float width, bool dim, bool focus, bool pad) {
+        bool Choice(const char* id, const std::string& label, float width, bool dim, bool focus) {
             const auto& fonts = fo76mm::ui::theme::Fonts();
             const float size = Text(20), padding = Text(14);
             const ImVec2 extent = fonts.regular->CalcTextSizeA(size, FLT_MAX, width - 2 * padding, label.c_str());
@@ -45,7 +45,7 @@ namespace fo76mm::ui {
             const bool pressed = ImGui::InvisibleButton(id, box, ImGuiButtonFlags_EnableNav);
             if (focus) {
                 ImGui::FocusItem();
-                ImGui::SetNavCursorVisible(pad);
+                ImGui::SetNavCursorVisible(true);  // Enter only presses the focused choice while the nav cursor shows
             }
             const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
             auto* list = ImGui::GetWindowDrawList();
@@ -109,7 +109,6 @@ namespace fo76mm::ui {
         Sync(s, model);
         const auto& data = *model.respawn;
         const float px = Px(frame), radius = MarkerRadius(frame);
-        const bool pad = frame.device == fusionui::Device::Gamepad;
 
         // A click on the map picks the marker under it; any other click does nothing here.
         if (s.click) {
@@ -177,12 +176,12 @@ namespace fo76mm::ui {
             for (std::size_t i = 0; i < data.choices.size(); ++i) {
                 const auto& choice = data.choices[i];
                 ImGui::PushID(static_cast<int>(choice.id));
-                if (Choice("##choice", choice.name, inner, s.respawnSent, focusFirst && i == 0, pad)) Select(s, choice.id);
+                if (Choice("##choice", choice.name, inner, s.respawnSent, focusFirst && i == 0)) Select(s, choice.id);
                 ImGui::PopID();
             }
             ImGui::Dummy({0, 8 * px});
             if (Choice("##nearest", Label(data, "$B21_RespawnNearestSafe", "Use nearest safe location"), inner, false,
-                       focusFirst && data.choices.empty(), pad))
+                       focusFirst && data.choices.empty()))
                 CancelRespawn();
             ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_WrapY);
         }

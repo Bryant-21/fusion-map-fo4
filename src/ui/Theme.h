@@ -51,11 +51,24 @@ namespace fo76mm::ui::theme {
         }
     }
     // A fill of the map's own, under the Custom scheme's background; `hot` sets a hovered one apart from the rest.
+    // `fill` is the fo76 style's colour; the other styles take their PanelFill, its alpha scaled by `fill`'s.
     inline ImU32 Fill(ImU32 fill, bool hot = false) {
-        const ImU32 picked = fusionui::modern::theme::SchemeFill(fill);
-        if (picked == fill || !hot) return picked;
+        const bool fo76 = Fo76();
+        ImU32 picked = fusionui::modern::theme::SchemeFill(fill);
+        if (!fo76) {
+            const ImU32 panel = PanelFill();
+            const ImU32 alpha = ((panel >> IM_COL32_A_SHIFT & 0xFF) * (fill >> IM_COL32_A_SHIFT & 0xFF) + 127) / 255;
+            picked = (panel & ~IM_COL32_A_MASK) | alpha << IM_COL32_A_SHIFT;
+        }
+        if ((fo76 && picked == fill) || !hot) return picked;
         const auto lift = [&](int shift) { return static_cast<ImU32>(static_cast<float>(picked >> shift & 0xFF) * 0.85F + 255 * 0.15F) << shift; };
         return lift(IM_COL32_R_SHIFT) | lift(IM_COL32_G_SHIFT) | lift(IM_COL32_B_SHIFT) | (picked & IM_COL32_A_MASK);
+    }
+    // Quiet text (off toggles, finished objectives): `fo76` in the fo76 style, the ink at half strength elsewhere.
+    inline ImU32 Muted(ImU32 fo76) {
+        if (Fo76()) return fo76;
+        const ImU32 ink = Ink();
+        return (ink & ~IM_COL32_A_MASK) | ((ink >> IM_COL32_A_SHIFT & 0xFF) * 55 / 100) << IM_COL32_A_SHIFT;
     }
     inline ImU32 WarningInk(ImU32 ink) { return fusionui::uicolors::Color(fusionui::uicolors::Role::Warning, ink); }
     // A framed window's background: FO3 / FNV leave it clear and Frame() lays the soft backing inside the brackets.

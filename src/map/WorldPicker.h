@@ -15,6 +15,7 @@ namespace fo76mm::world_picker {
         bool bakedMarkers = false;  // a map.json pack with its own markers.json, not the world's marker refs
         bool current = false;       // the player's world
         bool mapped = true;         // a map image, or a drawn map with the world's terrain LOD behind it
+        bool connected = false;
     };
 
     // BACUP writes a map.json pack for every converted Skyrim/Starfield world, test and city worlds too, so a
@@ -41,7 +42,7 @@ namespace fo76mm::world_picker {
         std::vector<std::size_t> listed;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             const auto& c = candidates[i];
-            if (c.bakedMarkers || c.current) listed.push_back(i);
+            if (c.bakedMarkers || c.current || c.connected) listed.push_back(i);
             else if (c.markers > 0 && c.mapped && bestForImage.at(imageKey(c.image)) == i) listed.push_back(i);
         }
         return listed;

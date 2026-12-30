@@ -6,8 +6,12 @@
 
 namespace fo76mm::view {
     namespace {
-        double ClampScale(double s, double maxScale, Viewport vp, double mapW, double mapH) {
-            return std::max(CoverScale(vp, mapW, mapH), std::min(maxScale, s));
+        double ClampScale(double s, double minScale, double maxScale) { return std::max(minScale, std::min(maxScale, s)); }
+
+        // The flat map zooms out until the whole map fits; the tilted live camera stops at cover, whose height keeps
+        // its LOD and far plane in range.
+        double MinScale(const View& v, Viewport vp, double mapW, double mapH) {
+            return v.live ? CoverScale(vp, mapW, mapH) : FitScale(vp, mapW, mapH);
         }
 
         double ClampAxis(double t, double scaledSize, double viewSize) {
@@ -16,10 +20,16 @@ namespace fo76mm::view {
         }
     }
 
-    double CoverScale(Viewport vp, double mapW, double mapH) { return std::max(vp.width / mapW, vp.height / mapH); }
+    // Screens wider than 16:9 cover as 16:9 at their height does and show more to the sides, instead of spreading the
+    // map's width over every pixel and zooming in.
+    double CoverScale(Viewport vp, double mapW, double mapH) {
+        return std::max(std::min(vp.width, vp.height * 16 / 9) / mapW, vp.height / mapH);
+    }
+
+    double FitScale(Viewport vp, double mapW, double mapH) { return std::min(vp.width / mapW, vp.height / mapH); }
 
     void Clamp(View& v, Viewport vp, double mapW, double mapH) {
-        v.s = ClampScale(v.s, v.maxScale, vp, mapW, mapH);
+        v.s = ClampScale(v.s, MinScale(v, vp, mapW, mapH), v.maxScale);
         // The tilted live camera sees less ground at the bottom of the screen than the flat frame, so live the pan
         // stops when the screen centre reaches a map edge, as Skyrim's map camera does.
         if (v.live) {
@@ -32,7 +42,7 @@ namespace fo76mm::view {
     }
 
     void ZoomAt(View& v, double factor, double cx, double cy, Viewport vp, double mapW, double mapH) {
-        const double ns = ClampScale(v.s * factor, v.maxScale, vp, mapW, mapH);
+        const double ns = ClampScale(v.s * factor, MinScale(v, vp, mapW, mapH), v.maxScale);
         if (ns == v.s) return;
         const double wx = (cx - v.tx) / v.s;
         const double wy = (cy - v.ty) / v.s;
@@ -77,11 +87,11 @@ namespace fo76mm::view {
 
     SavedView Save(const View& v, Viewport vp, double mapW, double mapH) {
         return {(vp.width / 2 - v.tx) / v.s / mapW, (vp.height / 2 - v.ty) / v.s / mapH,
-                v.s / CoverScale(vp, mapW, mapH)};
+                std::max(1.0, v.s / CoverScale(vp, mapW, mapH))};
     }
 
     View Restore(SavedView saved, Viewport vp, double mapW, double mapH) {
-        View v{ClampScale(saved.zoom * CoverScale(vp, mapW, mapH), kMaxScale, vp, mapW, mapH), 0, 0};
+        View v{ClampScale(saved.zoom * CoverScale(vp, mapW, mapH), FitScale(vp, mapW, mapH), kMaxScale), 0, 0};
         CenterOn(v, saved.x * mapW, saved.y * mapH, vp, mapW, mapH);
         return v;
     }

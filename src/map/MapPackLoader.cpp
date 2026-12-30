@@ -1,5 +1,6 @@
 #include "map/MapPackLoader.h"
 #include "map/ImageSize.h"
+#include "fusionframework/Config.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -9,6 +10,7 @@
 
 namespace fo76mm::MapPackLoader {
     using json = nlohmann::json;
+    using fusionframework::config::Utf8;
 
     std::vector<view::MapRegion> ParseRegions(const std::string& jsonText, const std::string& worldspace) {
         std::vector<view::MapRegion> regions;
@@ -141,33 +143,35 @@ namespace fo76mm::MapPackLoader {
     }
 
     // A .dds beside the named image wins, as for the main image.
-    static std::string NamedImage(const std::filesystem::path& dir, const std::string& jsonText, const char* key) {
+    static std::filesystem::path NamedImage(const std::filesystem::path& dir, const std::string& jsonText, const char* key) {
         std::string named;
         try {
             const auto j = json::parse(jsonText);
             if (auto it = j.find(key); it != j.end() && it->is_string()) named = it->get<std::string>();
         } catch (const std::exception&) {}
-        if (named.empty() || std::filesystem::path(named).filename().string() != named) return "";
-        const auto dds = std::filesystem::path(named).replace_extension(".dds").string();
+        const std::filesystem::path image(std::u8string(named.begin(), named.end()));
+        if (image.empty() || image.filename() != image) return {};
+        const auto dds = std::filesystem::path(image).replace_extension(".dds");
         if (std::filesystem::exists(dir / dds)) return dds;
-        return std::filesystem::exists(dir / named) ? named : "";
+        return std::filesystem::exists(dir / image) ? image : std::filesystem::path();
     }
 
     // FusionUI loads DDS natively, so a .dds beside the manifest's image wins.
-    static std::string PickImage(const std::filesystem::path& dir, const std::string& jsonText) {
+    static std::filesystem::path PickImage(const std::filesystem::path& dir, const std::string& jsonText) {
         std::string named;
         try {
             const auto j = json::parse(jsonText);
             if (auto it = j.find("image"); it != j.end() && it->is_string()) named = it->get<std::string>();
         } catch (const std::exception&) {}
         if (!named.empty()) {
-            const auto dds = std::filesystem::path(named).replace_extension(".dds").string();
+            const std::filesystem::path image(std::u8string(named.begin(), named.end()));
+            const auto dds = std::filesystem::path(image).replace_extension(".dds");
             if (std::filesystem::exists(dir / dds)) return dds;
-            if (std::filesystem::exists(dir / named)) return named;
+            if (std::filesystem::exists(dir / image)) return image;
         }
         for (const char* cand : { "map.dds", "map.png", "map.jpg" })
             if (std::filesystem::exists(dir / cand)) return cand;
-        return "";
+        return {};
     }
 
     std::vector<MapPack> LoadAll(const std::filesystem::path& mapsRoot,
@@ -177,7 +181,7 @@ namespace fo76mm::MapPackLoader {
         std::vector<MapPack> out;
         std::error_code ec;
         if (!std::filesystem::is_directory(mapsRoot, ec)) {
-            if (log) log("maps root not found: " + mapsRoot.string());
+            if (log) log("maps root not found: " + Utf8(mapsRoot));
             return out;
         }
         for (const auto& entry : std::filesystem::directory_iterator(mapsRoot, ec)) {
@@ -185,7 +189,7 @@ namespace fo76mm::MapPackLoader {
             const auto dir = entry.path();
             const auto manifestPath = dir / "map.json";
             if (!std::filesystem::exists(manifestPath)) continue;
-            const std::string id = dir.filename().string();
+            const std::string id = Utf8(dir.filename());
 
             std::string jsonText;
             {
@@ -196,10 +200,10 @@ namespace fo76mm::MapPackLoader {
 
             std::string imageRel;
             int w = 0, h = 0;
-            if (const std::string image = PickImage(dir, jsonText); !image.empty()) {
-                imageRel = viewRelMaps + "/" + id + "/" + image;
+            if (const auto image = PickImage(dir, jsonText); !image.empty()) {
+                imageRel = viewRelMaps + "/" + id + "/" + Utf8(image);
                 if (!imgsize::Read(dir / image, w, h))
-                    if (log) log("pack '" + id + "': could not read image size of " + image);
+                    if (log) log("pack '" + id + "': could not read image size of " + Utf8(image));
             } else if (const auto world = worldImage ? worldImage(ManifestWorldspace(jsonText)) : std::nullopt) {
                 imageRel = world->imageRel;
                 w = world->width;
@@ -220,7 +224,7 @@ namespace fo76mm::MapPackLoader {
                 pack->regions = ParseRegions(text.str(), pack->worldspace);
             }
             if (const auto nuke = NamedImage(dir, jsonText, "nukeImage"); !nuke.empty())
-                pack->nukeImageRel = viewRelMaps + "/" + id + "/" + nuke;
+                pack->nukeImageRel = viewRelMaps + "/" + id + "/" + Utf8(nuke);
 
             if (log) log("pack '" + id + "' -> worldspace '" + pack->worldspace + "' image " +
                          std::to_string(w) + "x" + std::to_string(h) +

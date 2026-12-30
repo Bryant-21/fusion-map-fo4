@@ -6,14 +6,14 @@ namespace fo76mm {
         constexpr std::uint32_t kRecordType =
             (std::uint32_t('W') << 24) | (std::uint32_t('A') << 16) |
             (std::uint32_t('Y') << 8) | std::uint32_t('P');
-        constexpr std::uint32_t kRecordVersion = 1;
+        constexpr std::uint32_t kRecordVersion = 2;
     }
 
     Waypoint& Waypoint::Get() { static Waypoint w; return w; }
 
-    void Waypoint::Set(float x, float y, float z) {
+    void Waypoint::Set(const Pos& pos) {
         std::scoped_lock lk(mtx_);
-        pos_ = Pos{ x, y, z };
+        pos_ = pos;
     }
 
     void Waypoint::Clear() {
@@ -35,6 +35,7 @@ namespace fo76mm {
             intfc->WriteRecordData(pos_->x);
             intfc->WriteRecordData(pos_->y);
             intfc->WriteRecordData(pos_->z);
+            intfc->WriteRecordData(pos_->atlas);
         }
         spdlog::info("waypoint co-save saved: {}", has ? "set" : "none");
     }
@@ -42,7 +43,7 @@ namespace fo76mm {
     bool Waypoint::LoadRecord(const F4SE::SerializationInterface* intfc, std::uint32_t type,
                               std::uint32_t version, std::uint32_t) {
         if (type != kRecordType) return false;
-        if (version != kRecordVersion) {
+        if (version < 1 || version > kRecordVersion) {
             spdlog::warn("waypoint co-save v{} unknown; skipping", version);
             return true;
         }
@@ -54,6 +55,7 @@ namespace fo76mm {
             intfc->ReadRecordData(p.x);
             intfc->ReadRecordData(p.y);
             intfc->ReadRecordData(p.z);
+            if (version >= 2) intfc->ReadRecordData(p.atlas);
             pos_ = p;
         } else {
             pos_.reset();

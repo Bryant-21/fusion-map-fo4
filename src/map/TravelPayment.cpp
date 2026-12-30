@@ -1,7 +1,9 @@
 #include "pch.h"
 #include "map/TravelPayment.h"
 #include "map/TravelCost.h"
+#include "fusionframework/Task.h"
 #include <cmath>
+#include <mutex>
 
 namespace fo76mm::travel_payment {
     namespace {
@@ -13,6 +15,7 @@ namespace fo76mm::travel_payment {
         RE::NiPoint3 departurePosition;
         std::uintptr_t arrivalToken{};
         bool positioning{};
+        bool anyArrival{};
         RE::PLAYER_TARGET_LOC::ArrivalFunc_t* previousArrival{};
         void* previousArrivalData{};
 
@@ -24,18 +27,12 @@ namespace fo76mm::travel_payment {
                 std::hypot(static_cast<double>(player->GetPositionX() - departurePosition.x),
                     static_cast<double>(player->GetPositionY() - departurePosition.y)) > 1.0 ||
                 std::abs(player->GetPositionZ() - departurePosition.z) > 1.0F);
-            const bool arrived = cell && (arrivalInterior ? cell == arrivalInterior : cell->worldSpace == arrivalWorld) &&
+            const bool arrived = anyArrival ? cell && moved : cell && (arrivalInterior ? cell == arrivalInterior : cell->worldSpace == arrivalWorld) &&
                 std::hypot(static_cast<double>(player->GetPositionX() - arrivalPosition.x),
                     static_cast<double>(player->GetPositionY() - arrivalPosition.y)) <= 4096.0 && (!requireMovement || moved);
             const int amount = payment.Finish(token, arrived);
             if (!amount) { spdlog::warn("Travel: arrival not confirmed; no caps charged"); return; }
-            auto* forms = RE::TESDataHandler::GetSingleton();
-            auto* caps = forms ? forms->LookupForm<RE::TESObjectMISC>(0xF, "Fallout4.esm") : nullptr;
-            if (caps) {
-                RE::TESObjectREFR::RemoveItemData removal{caps, amount};
-                player->RemoveItem(removal);
-                spdlog::info("Travel: arrival confirmed, charged {} caps", amount);
-            }
+            Charge(*player, amount);
         }
 
         void OnArrival(void* data) {
@@ -43,6 +40,12 @@ namespace fo76mm::travel_payment {
             if (!payment.Matches(token)) return;
             if (previousArrival) previousArrival(previousArrivalData);
             Settle(token, false);
+        }
+
+        // Fusion World can turn a trip down when it is due. The game then drops it without an event, and the next door would be paid for.
+        void DropRefused() {
+            const auto* player = RE::PlayerCharacter::GetSingleton();
+            if (anyArrival && !positioning && player && !player->queuedTargetLoc.isValid) payment.Clear();
         }
 
         class ArrivalWatch : public RE::BSTEventSink<RE::PositionPlayerEvent> {
@@ -79,7 +82,16 @@ namespace fo76mm::travel_payment {
         return condition.IsTrue(&player, &player);
     }
 
-    bool Queue(RE::PlayerCharacter& player, RE::TESObjectREFR& destination, int cost) {
+    void Charge(RE::PlayerCharacter& player, int amount) {
+        auto* forms = RE::TESDataHandler::GetSingleton();
+        auto* caps = forms ? forms->LookupForm<RE::TESObjectMISC>(0xF, "Fallout4.esm") : nullptr;
+        if (!caps || amount <= 0) return;
+        RE::TESObjectREFR::RemoveItemData removal{caps, amount};
+        player.RemoveItem(removal);
+        spdlog::info("Travel: arrival confirmed, charged {} caps", amount);
+    }
+
+    bool Queue(RE::PlayerCharacter& player, RE::TESObjectREFR& destination, int cost, bool anywhere) {
         if (player.queuedTargetLoc.isValid) return false;
         payment.Clear();
         if (cost) {
@@ -95,9 +107,12 @@ namespace fo76mm::travel_payment {
         auto& target = player.queuedTargetLoc;
         if (!target.isValid || target.fastTravelMarker != handle) return false;
         if (cost) {
+            static std::once_flag watching;
+            if (anywhere) std::call_once(watching, [] { fusionframework::task::Every(std::chrono::milliseconds(250), {}, DropRefused); });
             departureCell = player.GetParentCell();
             departurePosition = player.data.location;
             positioning = false;
+            anyArrival = anywhere;
             arrivalWorld = target.world;
             arrivalInterior = target.interior;
             arrivalPosition = target.location;

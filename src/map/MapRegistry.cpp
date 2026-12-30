@@ -1,10 +1,13 @@
 #include "pch.h"
 #include "map/MapRegistry.h"
+#include "map/Country.h"
 #include "map/GameFiles.h"
 #include "map/ImageSize.h"
 #include "map/TextEncoding.h"
 #include "map/WorldPicker.h"
 #include "fusionui/GameStyle.h"
+#include "fusionframework/Api.h"
+#include "fusionframework/contracts/FusionWorld.h"
 
 namespace fo76mm {
     namespace {
@@ -22,6 +25,11 @@ namespace fo76mm {
             for (auto* world : data->GetFormArray<RE::TESWorldSpace>())
                 if (world && !world->editorID.empty() && EqualsCI(world->editorID.c_str(), editorID)) return world;
             return nullptr;
+        }
+
+        bool Generated(const RE::TESWorldSpace* world) {
+            const std::string_view id = world->editorID.empty() ? "" : world->editorID.c_str();
+            return id == "B21_Atlantic" || id.starts_with("B21_Wastes");
         }
 
         std::optional<MapPackLoader::WorldImage> WorldImageOf(RE::TESWorldSpace* world) {
@@ -71,6 +79,10 @@ namespace fo76mm {
                 if (EqualsCI(pack.worldspace, editorID)) pack.id = id;
             const char* name = world->GetFullName();
             pack.title = name && *name ? text::GameToUtf8(name) : pack.worldspace;
+            if (EqualsCI(pack.worldspace, "ARAtlanticOceanWorld") && EqualsCI(pack.title, "The Atlantic Ocean"))
+                pack.title = "Enclave Oil Rig";
+            if (EqualsCI(pack.worldspace, "NVDLC01Villa") && EqualsCI(pack.title, "Villa"))
+                pack.title = "Sierra Madre Villa";
             for (auto& c : pack.title) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             if (!image) {
                 const auto &min = world->minimumCoords, &max = world->maximumCoords;
@@ -135,6 +147,8 @@ namespace fo76mm {
 
     const MapPack* MapRegistry::DirectForWorldspace(RE::TESWorldSpace* ws) const {
         if (!ws) return nullptr;
+        if (Generated(ws))
+            if (const auto* country = Country()) return country;
         const std::string eid = ws->editorID.empty() ? "" : ws->editorID.c_str();
         for (const auto& p : packs_)
             if (EqualsCI(eid, p.worldspace)) return &p;
@@ -152,13 +166,67 @@ namespace fo76mm {
     RE::TESWorldSpace* MapRegistry::MapRoot(RE::TESWorldSpace* ws) const {
         for (auto* world = ws; world;
              world = world->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kMap)) {
-            if (DirectForWorldspace(world)) return world;
+            if (const auto* pack = DirectForWorldspace(world)) return IsCountry(pack) ? countryRoot_ : world;
         }
         return nullptr;
     }
 
+    const MapPack* MapRegistry::Country() const {
+        if (countryRoot_) return &country_;
+        const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+        if (!FUSIONFRAMEWORK_API_HAS(atlas, drawMap) || !atlas->drawMap) return nullptr;
+        countryRoot_ = FindWorld("B21_WastesBeyond01");
+        if (!countryRoot_) return nullptr;
+        country_.id = "fusion-world";
+        country_.worldspace = countryRoot_->editorID.c_str();
+        country_.title = countryRoot_->GetFullName();
+        for (auto& c : country_.title) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        country_.imageRel = country::kImage;
+        country_.calMode = MapPack::CalMode::Frame;
+        return &country_;
+    }
+
+    std::span<const FusionWorld_Region> MapRegistry::Regions() const {
+        const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+        const FusionWorld_Region* regions = nullptr;
+        const auto count = FUSIONFRAMEWORK_API_HAS(atlas, regions) ? atlas->regions(&regions) : 0;
+        return {regions, count};
+    }
+
+    std::optional<std::pair<double, double>> MapRegistry::AtlasOffset(const RE::TESWorldSpace* world) const {
+        if (!world) return std::nullopt;
+        for (const auto& region : Regions())
+            if (region.world == world->GetFormID()) return windows_[region.world] = {region.x * country::kCell, region.y * country::kCell};
+        const auto last = windows_.find(world->GetFormID());
+        return last == windows_.end() ? std::nullopt : std::optional(last->second);
+    }
+
+    void MapRegistry::FrameCountry() {
+        std::vector<country::Rect> worlds;
+        for (const auto& r : Regions()) {
+            const auto* world = RE::TESForm::GetFormByID<RE::TESWorldSpace>(r.world);
+            if (world && !Generated(world))
+                worlds.push_back({double(r.x + r.west), double(-r.y - r.north), double(r.x + r.east), double(-r.y - r.south)});
+        }
+        double x = 0, y = 0;
+        RE::TESWorldSpace* world = nullptr;
+        RE::NiPoint3 position;
+        PlayerMapPosition(world, position);
+        for (; world; world = world->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kMap))
+            if (const auto offset = AtlasOffset(world)) {
+                x = (position.x + offset->first) / country::kCell;
+                y = -(position.y + offset->second) / country::kCell;
+                break;
+            }
+        const auto frame = country::Frame(worlds, x, y);
+        country_.mapW = (frame.right - frame.left) * country::kPixelsPerCell;
+        country_.mapH = (frame.bottom - frame.top) * country::kPixelsPerCell;
+        constexpr double perUnit = country::kPixelsPerCell / country::kCell;
+        country_.affine = {frame.left * country::kCell, -frame.top * country::kCell, perUnit, perUnit};
+    }
+
     RE::TESWorldSpace* MapRegistry::WorldForPack(const MapPack* pack) const {
-        return pack ? FindWorld(pack->worldspace) : nullptr;
+        return IsCountry(pack) ? countryRoot_ : pack ? FindWorld(pack->worldspace) : nullptr;
     }
 
     // Runs at the first map open, not at data load, so the persistent cells are guaranteed populated.
@@ -193,7 +261,10 @@ namespace fo76mm {
         const auto* current = Current();
         std::vector<const MapPack*> result;
         std::vector<world_picker::Candidate> candidates;
+        const auto regions = Regions();
+        const auto* lookout = DirectForWorldspace(FindWorld("00DCDLC04PointLookout"));
         for (const auto& pack : packs_) {
+            if (lookout && EqualsCI(pack.worldspace, "DLC4Pointlookout")) continue;
             auto* world = WorldForPack(&pack);
             if (!world || DirectForWorldspace(world) != &pack) continue;
             const auto& bounds = world->worldMapData;
@@ -201,10 +272,14 @@ namespace fo76mm {
                 (bounds.seCellX < bounds.nwCellX || bounds.nwCellY < bounds.seCellY)) continue;
             const auto index = static_cast<std::size_t>(&pack - packs_.data());
             result.push_back(&pack);
-            candidates.push_back(world_picker::ForPack(pack, markerCounts_[index], &pack == current, terrainLod_[index]));
+            auto candidate = world_picker::ForPack(pack, markerCounts_[index], &pack == current, terrainLod_[index]);
+            for (const auto& region : regions)
+                if (region.world == world->GetFormID()) candidate.connected = true;
+            candidates.push_back(candidate);
         }
         std::vector<const MapPack*> listed;
         for (const auto index : world_picker::Listed(candidates)) listed.push_back(result[index]);
+        if (const auto* country = Country()) listed.push_back(country);
         return listed;
     }
 
@@ -221,12 +296,18 @@ namespace fo76mm {
         }
         auto* cached = player->cachedWorldspace;
         const auto* cachedPack = ForWorldspace(cached);
+        // Without a picture or landscape (Far Harbor's simulation) the map is an empty sheet.
+        const auto empty = [&](RE::TESWorldSpace* exterior) {
+            const auto* pack = ForWorldspace(exterior);
+            return pack && pack->imageRel.starts_with(MapPackLoader::kDrawnPrefix) &&
+                WorldForPack(pack)->flags.any(RE::TESWorldSpace::FLAG::kNoLand);
+        };
         const auto useExterior = [&](RE::TESObjectREFR* anchor) {
             // Persistent exterior refs keep their owning cell even while their attached cell is absent.
             auto* anchorCell = anchor ? anchor->GetSaveParentCell() : nullptr;
             if (!anchorCell || !anchorCell->IsExterior()) return false;
             const auto* anchorPack = ForWorldspace(anchorCell->worldSpace);
-            if (!anchorPack) return false;
+            if (!anchorPack || empty(anchorCell->worldSpace)) return false;
             const bool sameMap = cachedPack == anchorPack;
             world = sameMap ? cached : anchorCell->worldSpace;
             position = sameMap ? player->exteriorPosition : anchor->data.location;
@@ -248,9 +329,10 @@ namespace fo76mm {
         });
         if (world) return true;
         if (!cachedPack) return false;
-        world = cached;
+        // The parent world is also what the game's own map shows then.
+        for (world = cached; empty(world);) world = world->parentWorld;
         position = player->exteriorPosition;
-        return true;
+        return world == cached;
     }
 
     const std::vector<RE::ObjectRefHandle>& MapRegistry::MarkerRefs(RE::TESWorldSpace* world) {
@@ -281,6 +363,7 @@ namespace fo76mm {
     const MapPack* MapRegistry::Current() const {
         RE::TESWorldSpace* world = nullptr;
         RE::NiPoint3 position;
-        return PlayerMapPosition(world, position) ? ForWorldspace(world) : nullptr;
+        PlayerMapPosition(world, position);
+        return ForWorldspace(world);
     }
 }

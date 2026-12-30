@@ -319,6 +319,7 @@ namespace fo76mm::ui {
                                                           {"minimapQuestEdge", p.minimapQuestEdge},
                                                           {"minimapSightOnly", p.minimapSightOnly},
                                                           {"minimapEnemiesInCombat", p.minimapEnemiesInCombat},
+                                                          {"teamMap", p.teamMap}, {"teamMinimap", p.teamMinimap}, {"travelingVendors", p.travelingVendors},
                                                           {"iconEnemyColor", p.iconEnemyColor},
                                                           {"iconFriendlyColor", p.iconFriendlyColor},
                                                           {"iconCompanionColor", p.iconCompanionColor},
@@ -335,9 +336,10 @@ namespace fo76mm::ui {
                                                           {"trailInterval", p.trailInterval},
                                                           {"locationCategories", p.locationCategories},
                                                           {"savedLocationCategories", p.savedLocationCategories},
-                                                          {"paidTravel", p.paidTravel},
+                                                          {"paidTravel", p.paidTravel}, {"travelCostMultiplier", p.travelCostMultiplier},
                                                           {"travelFromAllInteriors", p.travelFromAllInteriors},
-                                                          {"survivalFastTravel", p.survivalFastTravel}, {"arrowQuestNames", p.arrowQuestNames}}
+                                                          {"survivalFastTravel", p.survivalFastTravel},
+                                                          {"instantFastTravel", p.instantFastTravel}, {"arrowQuestNames", p.arrowQuestNames}}
                                                .dump());
     }
 
@@ -529,7 +531,7 @@ namespace fo76mm::ui {
                         using Page = UiState::OptionsPage;
                         for (const auto& [label, page] : {std::pair{"Appearance", Page::Appearance}, {"Map layers", Page::Layers},
                                                          {"Nearby NPCs", Page::Actors}, {"Gameplay", Page::Gameplay}, {"Minimap", Page::Minimap},
-                                                         {"Realtime Pip-Boy map", Page::Realtime}}) {
+                                                         {"Realtime Pip-Boy map", Page::Realtime}, {"Journey", Page::Journey}}) {
                             if (s.focusOptions && s.optionsPage == page) ImGui::SetKeyboardFocusHere();
                             const bool pressed = widgets.Button(i18n::Text(label).c_str(), s.optionsPage == page, px, true, 44 * px,
                                 ImGui::GetContentRegionAvail().x);
@@ -950,7 +952,21 @@ namespace fo76mm::ui {
                                     prefsChanged = true;
                                 }
                             }
-                            widgets.Note(i18n::Text("Friendly and neutral NPCs appear when they are near you. Enemies and companions appear when the compass shows them.").c_str());
+                            widgets.Note(i18n::Text("Friendly and neutral NPCs, companions and unlooted corpses appear when they are near you. Enemies, and companions farther away, appear when the compass shows them.").c_str());
+                            widgets.Heading(i18n::Text("Team").c_str());
+                            for (const auto& [label, on] : {std::pair<const char*, bool*>{"Team on the map", &prefs.teamMap},
+                                                            {"Team on the minimap", &prefs.teamMinimap}}) {
+                                if (widgets.Toggle(i18n::Text(label).c_str(), *on, px)) {
+                                    *on = !*on;
+                                    prefsChanged = true;
+                                }
+                            }
+                            widgets.Note(i18n::Text("B21 Teams members, waiting and sent-home ones too, each with its team HUD portrait.").c_str());
+                            if (widgets.Toggle(i18n::Text("Traveling vendors on the map").c_str(), prefs.travelingVendors, px)) {
+                                prefs.travelingVendors = !prefs.travelingVendors;
+                                prefsChanged = true;
+                            }
+                            widgets.Note(i18n::Text("Trashcan Carla, Cricket, Doc Weathers and Lucas Miller at any distance, following their caravan routes.").c_str());
                             break;
                         }
                         case UiState::OptionsPage::Minimap: {
@@ -1126,6 +1142,27 @@ namespace fo76mm::ui {
                             SettingHelp(i18n::Text("Indoors the realtime Pip-Boy map shows the colour render, like the full-screen map's Realistic style. Off: the local-map look.").c_str());
                             break;
                         }
+                        case UiState::OptionsPage::Journey: {
+                            widgets.Heading(i18n::Text("Journey").c_str());
+                            if (widgets.Toggle(i18n::Text("Show journey on map").c_str(), prefs.showTrail, px)) {
+                                prefs.showTrail = !prefs.showTrail;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("The faint line along the path you have walked outdoors, on the full-screen map, the Pip-Boy map and the minimap. Hiding it does not stop the recording.").c_str());
+                            if (widgets.Toggle(i18n::Text("Record outdoor movement").c_str(), prefs.recordTrail, px)) {
+                                prefs.recordTrail = !prefs.recordTrail;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("Saves the path you walk outdoors with your character. Turning it off keeps what is already recorded.").c_str());
+                            if (widgets.Button(i18n::Text("Play back journey").c_str(), s.trailPanel, px, prefs.showTrail, 0, ImGui::GetContentRegionAvail().x)) {
+                                s.trailPanel = true;
+                                s.options = false;
+                                s.activityPanel = false;
+                                CloseActivityCard(s);
+                            }
+                            SettingHelp(i18n::Text("Replays the path you have walked. Pick a session or dates, the speed, and which history to show.").c_str());
+                            break;
+                        }
                         case UiState::OptionsPage::Gameplay: {
                             widgets.Heading(i18n::Text("Gameplay").c_str());
                             mOpensSelector();
@@ -1155,6 +1192,16 @@ namespace fo76mm::ui {
                                 prefsChanged = true;
                             }
                             SettingHelp(i18n::Text("Up to 60 caps within a region; 150 caps to change regions. Travel Agent gives 30% off.").c_str());
+                            ImGui::BeginDisabled(!prefs.paidTravel);
+                            ImGui::TextUnformatted(i18n::Text("Fast travel cost multiplier").c_str());
+                            ImGui::SetNextItemWidth(-FLT_MIN);
+                            float costMultiplier = static_cast<float>(prefs.travelCostMultiplier);
+                            if (ImGui::SliderFloat("##travelCostMultiplier", &costMultiplier, 1, 10, "%.2fx", ImGuiSliderFlags_AlwaysClamp)) {
+                                prefs.travelCostMultiplier = std::round(costMultiplier * 4) / 4;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("Multiplies every fare, in steps of 0.25. Travel Agent's 30% comes off the multiplied fare.").c_str());
+                            ImGui::EndDisabled();
                             if (widgets.Toggle(i18n::Text("Fast travel from all interiors").c_str(), prefs.travelFromAllInteriors, px)) {
                                 prefs.travelFromAllInteriors = !prefs.travelFromAllInteriors;
                                 prefsChanged = true;
@@ -1165,6 +1212,11 @@ namespace fo76mm::ui {
                                 prefsChanged = true;
                             }
                             SettingHelp(i18n::Text("Turn on to fast travel in Survival as on other difficulties; combat, weight and the game's other limits still apply. Off, Survival allows only the destinations it lists, which mods such as Safe Travels choose.").c_str());
+                            if (widgets.Toggle(i18n::Text("Instant fast travel").c_str(), prefs.instantFastTravel, px)) {
+                                prefs.instantFastTravel = !prefs.instantFastTravel;
+                                prefsChanged = true;
+                            }
+                            SettingHelp(i18n::Text("Turn on so fast travel takes no game time: the clock, Survival needs and timed effects stay as they were when you left.").c_str());
                             widgets.SubHeading(i18n::Text("Workshops").c_str());
                             ImGui::SetNextItemWidth(-FLT_MIN);
                             if (ImGui::BeginCombo("##workshopMode", (prefs.workshopMode == "expanded" ? i18n::Text("Expanded") : i18n::Text("Standard")).c_str())) {
@@ -1176,12 +1228,6 @@ namespace fo76mm::ui {
                                 ImGui::EndCombo();
                             }
                             SettingHelp(i18n::Text("Standard shows basic ratings. Expanded adds supply balances, shortages and connections.").c_str());
-                            if (widgets.Button(i18n::Text("Exploration trail / playback").c_str(), s.trailPanel, px, true, 0, ImGui::GetContentRegionAvail().x)) {
-                                s.trailPanel = true;
-                                s.options = false;
-                                s.activityPanel = false;
-                                CloseActivityCard(s);
-                            }
                             widgets.SubHeading(i18n::Text("Controller").c_str());
                             const auto speed = std::find_if(kCursorSpeeds.begin(), kCursorSpeeds.end(),
                                                             [&](const auto& step) { return step.value >= config.cursorSpeed - 0.01; });
@@ -1304,7 +1350,7 @@ namespace fo76mm::ui {
     namespace {
         namespace w = fusionui::modern::w;
         using SettingsPage = UiState::SettingsPage;
-        constexpr int kSettingsPageCount = 7;
+        constexpr int kSettingsPageCount = 8;
         using Option = std::pair<std::string, const char*>;
 
         std::string PageTitle(SettingsPage page) {
@@ -1315,6 +1361,7 @@ namespace fo76mm::ui {
             case SettingsPage::Minimap: return i18n::Text("Minimap");
             case SettingsPage::Markers: return i18n::Text("Markers & Icons");
             case SettingsPage::Npcs: return i18n::Text("Nearby NPCs");
+            case SettingsPage::Journey: return i18n::Text("Journey");
             case SettingsPage::Travel: return i18n::Text("Travel & Workshops");
             }
             return {};
@@ -1328,6 +1375,7 @@ namespace fo76mm::ui {
             case SettingsPage::Minimap: return i18n::Text("The minimap on the HUD: its look, place, zoom and icons.");
             case SettingsPage::Markers: return i18n::Text("Which markers the maps show, and their icons and colors.");
             case SettingsPage::Npcs: return i18n::Text("Which nearby people and creatures the maps show.");
+            case SettingsPage::Journey: return i18n::Text("The path you have walked: show or hide it, and how it is recorded.");
             case SettingsPage::Travel: return i18n::Text("Fast travel rules and workshop details.");
             }
             return {};
@@ -1342,6 +1390,7 @@ namespace fo76mm::ui {
             case SettingsPage::Minimap: return "\xEF\x85\x8E";    // compass
             case SettingsPage::Markers: return icon::Reference;
             case SettingsPage::Npcs: return icon::People;
+            case SettingsPage::Journey: return "\xEF\x93\x97";    // route
             case SettingsPage::Travel: return icon::Travel;
             }
             return nullptr;
@@ -1674,10 +1723,6 @@ namespace fo76mm::ui {
             w::Heading(i18n::Text("On the map"));
             c.prefsChanged |= ToggleRow(i18n::Text("Fog of war"), prefs.fogOfWar, defaults.fogOfWar,
                 i18n::Text("Unexplored terrain is covered. Known locations and quest markers stay visible. Exploration is saved with your character, independently of trails."));
-            c.prefsChanged |= ToggleRow(i18n::Text("Show trail on map"), prefs.showTrail, defaults.showTrail,
-                i18n::Text("The faint line along the path you have walked outdoors, on the full-screen map, the Pip-Boy map and the minimap. Hiding it does not stop the recording."));
-            c.prefsChanged |= ToggleRow(i18n::Text("Record outdoor movement"), prefs.recordTrail, defaults.recordTrail,
-                i18n::Text("Saves the path you walk outdoors with your character. Turning it off keeps what is already recorded."));
             c.prefsChanged |= ToggleRow(i18n::Text("Town names"), prefs.townNames, defaults.townNames,
                 i18n::Text("Fully zoomed out, write the names of shown town and city markers under the region names."));
             c.prefsChanged |= ToggleRow(i18n::Text("Group locations when zoomed out"), prefs.clusters, defaults.clusters);
@@ -2040,7 +2085,32 @@ namespace fo76mm::ui {
                                                       {i18n::Text("Vendors"), &prefs.vendors, defaults.vendors},
                                                       {i18n::Text("Legendary only"), &prefs.legendaryOnly, defaults.legendaryOnly}})
                 c.prefsChanged |= ToggleRow(label, *on, fallback);
-            w::Muted(i18n::Text("Friendly and neutral NPCs appear when they are near you. Enemies and companions appear when the compass shows them."));
+            w::Muted(i18n::Text("Friendly and neutral NPCs, companions and unlooted corpses appear when they are near you. Enemies, and companions farther away, appear when the compass shows them."));
+            w::Heading(i18n::Text("Team"));
+            c.prefsChanged |= ToggleRow(i18n::Text("Team on the map"), prefs.teamMap, defaults.teamMap,
+                i18n::Text("B21 Teams members, waiting and sent-home ones too, each with its team HUD portrait."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Team on the minimap"), prefs.teamMinimap, defaults.teamMinimap,
+                i18n::Text("The same members on the HUD minimap."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Traveling vendors on the map"), prefs.travelingVendors, defaults.travelingVendors,
+                i18n::Text("Trashcan Carla, Cricket, Doc Weathers and Lucas Miller at any distance, following their caravan routes."));
+        }
+
+        void JourneyPage(SettingsPageContext& c) {
+            auto& prefs = c.prefs;
+            const PreferencesState defaults;
+            c.prefsChanged |= ToggleRow(i18n::Text("Show journey on map"), prefs.showTrail, defaults.showTrail,
+                i18n::Text("The faint line along the path you have walked outdoors, on the full-screen map, the Pip-Boy map and the minimap. Hiding it does not stop the recording."));
+            const std::string sessions[]{i18n::Text("Current session"), i18n::Text("All history")};
+            const char* labels[]{sessions[0].c_str(), sessions[1].c_str()};
+            if (const int picked = IndexRow(i18n::Text("Journey shown"), prefs.trailAllSessions, prefs.trailAllSessions != defaults.trailAllSessions, labels,
+                    i18n::Text("A session begins when you load a save or start a new game."));
+                picked >= 0) {
+                prefs.trailAllSessions = picked == 1;
+                c.prefsChanged = true;
+            }
+            c.prefsChanged |= ToggleRow(i18n::Text("Record outdoor movement"), prefs.recordTrail, defaults.recordTrail,
+                i18n::Text("Saves the path you walk outdoors with your character. Turning it off keeps what is already recorded."));
+            w::Muted(i18n::Text("To replay it, open the full-screen map: Map Options > Journey > Play back journey."));
         }
 
         void TravelPage(SettingsPageContext& c) {
@@ -2049,10 +2119,19 @@ namespace fo76mm::ui {
             w::Heading(i18n::Text("Travel"));
             c.prefsChanged |= ToggleRow(i18n::Text("Spend caps to fast travel"), prefs.paidTravel, defaults.paidTravel,
                 i18n::Text("Up to 60 caps within a region; 150 caps to change regions. Travel Agent gives 30% off."));
+            ImGui::BeginDisabled(!prefs.paidTravel);
+            if (SliderRow(i18n::Text("Fast travel cost multiplier"), prefs.travelCostMultiplier, defaults.travelCostMultiplier, 1, 10, "%.2fx",
+                          i18n::Text("Multiplies every fare, in steps of 0.25. Travel Agent's 30% comes off the multiplied fare."))) {
+                prefs.travelCostMultiplier = std::round(prefs.travelCostMultiplier * 4) / 4;
+                c.prefsChanged = true;
+            }
+            ImGui::EndDisabled();
             c.prefsChanged |= ToggleRow(i18n::Text("Fast travel from all interiors"), prefs.travelFromAllInteriors, defaults.travelFromAllInteriors,
                 i18n::Text("Fallout 4 lets you fast travel only from interiors marked for it. Turn on to travel from any interior; combat and the game's other limits still apply."));
             c.prefsChanged |= ToggleRow(i18n::Text("Fast travel in Survival"), prefs.survivalFastTravel, defaults.survivalFastTravel,
                 i18n::Text("Turn on to fast travel in Survival as on other difficulties; combat, weight and the game's other limits still apply. Off, Survival allows only the destinations it lists, which mods such as Safe Travels choose."));
+            c.prefsChanged |= ToggleRow(i18n::Text("Instant fast travel"), prefs.instantFastTravel, defaults.instantFastTravel,
+                i18n::Text("Turn on so fast travel takes no game time: the clock, Survival needs and timed effects stay as they were when you left."));
             w::Heading(i18n::Text("Workshops"));
             const Option modes[]{{i18n::Text("Standard"), "standard"}, {i18n::Text("Expanded"), "expanded"}};
             c.prefsChanged |= ChoiceRow(i18n::Text("Workshops"), prefs.workshopMode, defaults.workshopMode, modes,
@@ -2091,7 +2170,8 @@ namespace fo76mm::ui {
                 i18n::Text("Quest color"), i18n::Text("Player color")}},
             {SettingsPage::Npcs, {i18n::Text("Friendly"), i18n::Text("Neutral"), i18n::Text("Enemies"), i18n::Text("Companions"), i18n::Text("Corpses"),
                 i18n::Text("Vendors"), i18n::Text("Legendary only")}},
-            {SettingsPage::Travel, {i18n::Text("Spend caps to fast travel"), i18n::Text("Fast travel from all interiors"),
+            {SettingsPage::Journey, {i18n::Text("Show journey on map"), i18n::Text("Journey shown"), i18n::Text("Record outdoor movement")}},
+            {SettingsPage::Travel, {i18n::Text("Spend caps to fast travel"), i18n::Text("Fast travel cost multiplier"), i18n::Text("Fast travel from all interiors"),
                 i18n::Text("Fast travel in Survival"), i18n::Text("Workshops")}}};
         std::vector<fusionui::SettingsEntry> entries;
         for (const auto& section : sections) {
@@ -2159,6 +2239,7 @@ namespace fo76mm::ui {
         case SettingsPage::Minimap: MinimapPage(context); break;
         case SettingsPage::Markers: MarkersPage(context); break;
         case SettingsPage::Npcs: NpcsPage(context); break;
+        case SettingsPage::Journey: JourneyPage(context); break;
         case SettingsPage::Travel: TravelPage(context); break;
         }
         ImGui::EndChild();

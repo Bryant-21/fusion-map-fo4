@@ -24,6 +24,7 @@ namespace fo76mm::view {
     inline constexpr double kInitialCoverMultiplier = 2.0;
 
     double CoverScale(Viewport vp, double mapW, double mapH);
+    double FitScale(Viewport vp, double mapW, double mapH);
     void Clamp(View& v, Viewport vp, double mapW, double mapH);
     void ZoomAt(View& v, double factor, double cx, double cy, Viewport vp, double mapW, double mapH);
     void CenterOn(View& v, double px, double py, Viewport vp, double mapW, double mapH);

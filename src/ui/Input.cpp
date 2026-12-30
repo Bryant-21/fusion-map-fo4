@@ -6,6 +6,7 @@
 #include "core/PadCursor.h"
 #include "ui/MapClient.h"
 #include "ui/NativeDispatch.h"
+#include "ui/Shortcuts.h"
 #include "ui/Views.h"
 
 #include <imgui.h>
@@ -29,6 +30,7 @@ namespace fo76mm::ui {
         }
 
         bool Pressed(ImGuiKey key) { return ImGui::IsKeyPressed(key, false); }
+        bool Hot(const char* id) { return shortcuts::Pressed(id); }
 
         // The keyboard map key, as rebound on the Keybindings page, with its modifiers.
         bool MapKeyDown() {
@@ -143,7 +145,7 @@ namespace fo76mm::ui {
 
         const float panX = fusionui::core::Deadzone(frame.leftStickX, tuning.deadzone);
         const float panY = fusionui::core::Deadzone(frame.leftStickY, tuning.deadzone);
-        if (!s.options && (panX != 0 || panY != 0)) {
+        if (!s.options && !s.regions && (panX != 0 || panY != 0)) {
             s.view.tx -= panX * tuning.panSpeed * scale * dt;
             s.view.ty += panY * tuning.panSpeed * scale * dt;
             view::Clamp(s.view, ViewportOf(frame), s.world->mapW, s.world->mapH);
@@ -166,7 +168,7 @@ namespace fo76mm::ui {
         s.navWalking = Navigating();
 
         // Esc / B close the topmost overlay first, unless a button already closed one this frame.
-        const bool back = Pressed(ImGuiKey_Escape) || Pressed(ImGuiKey_GamepadFaceRight);
+        const bool back = Pressed(ImGuiKey_Escape) || Hot("MapBackPad");
         const bool popupWasOpen = s.popupOpenLastFrame;
         s.popupOpenLastFrame = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         // ImGui dismisses popups before this frame draws; Back must not also dismiss their parent panel.
@@ -188,7 +190,7 @@ namespace fo76mm::ui {
         const bool mapKey = MapKeyDown();
         const bool toggled = !pipboy && s.toggleArmed && mapKey && !typing;
         s.toggleArmed = !mapKey;
-        if (!ImGui::IsKeyDown(ImGuiKey_GamepadStart)) s.startArmed = true;
+        if (!fusionui::keys::HotkeyDown("FusionMap", "MapOptionsPad")) s.startArmed = true;
         // During a Tales respawn choice, back and close take the nearest safe location; Tales then closes the map.
         if ((back && !pipboy) || toggled) {
             if (RespawnActive(model)) CancelRespawn();
@@ -198,25 +200,24 @@ namespace fo76mm::ui {
         }
         if (RespawnActive(model)) return;
         // While travel asks for confirmation, or a modal is up, only its own buttons, back and close act.
-        if (typing || s.travel || !s.world || ModalOpen(s)) return;
+        if (typing || s.travel || !s.world || ModalOpen(s) || s.popupOpenLastFrame) return;
         if (s.options) {
-            if ((s.startArmed && Pressed(ImGuiKey_GamepadStart)) || Pressed(ImGuiKey_O)) ToggleOptions(s);
+            if ((s.startArmed && Hot("MapOptionsPad")) || Hot("MapOptions")) ToggleOptions(s);
             return;
         }
 
         const auto vp = ViewportOf(frame);
         const bool navigating = walking && Navigating();
-        if (Pressed(ImGuiKey_GamepadFaceUp) || (Pressed(ImGuiKey_Space) && !navigating)) CenterPlayer(s, model, vp);
-        if (Pressed(ImGuiKey_GamepadL2) || Pressed(ImGuiKey_Comma) || (Pressed(ImGuiKey_LeftArrow) && !navigating))
-            CycleWorld(s, model, -1);
-        if (Pressed(ImGuiKey_GamepadR2) || Pressed(ImGuiKey_Period) || (Pressed(ImGuiKey_RightArrow) && !navigating))
-            CycleWorld(s, model, 1);
+        if (Hot("MapCenterPad") || (Hot("MapCenter") && !navigating)) CenterPlayer(s, model, vp);
+        const bool previousPad = Hot("MapPreviousPad"), nextPad = Hot("MapNextPad");
+        if (previousPad || Hot("MapPrevious") || (Pressed(ImGuiKey_LeftArrow) && !navigating)) CycleWorld(s, model, -1);
+        if (nextPad || Hot("MapNext") || (Pressed(ImGuiKey_RightArrow) && !navigating)) CycleWorld(s, model, 1);
         // An interior has no other maps, so the triggers are free for its floors.
-        if (Pressed(ImGuiKey_GamepadL2) || (Pressed(ImGuiKey_PageDown) && !navigating)) StepFloor(model, "down");
-        if (Pressed(ImGuiKey_GamepadR2) || (Pressed(ImGuiKey_PageUp) && !navigating)) StepFloor(model, "up");
-        if (Pressed(ImGuiKey_Home) && !navigating) StepFloor(model, "all");
+        if (previousPad || (Hot("MapFloorDown") && !navigating)) StepFloor(model, "down");
+        if (nextPad || (Hot("MapFloorUp") && !navigating)) StepFloor(model, "up");
+        if (Hot("MapAllFloors") && !navigating) StepFloor(model, "all");
         const bool picking = DestinationPickActive(model);
-        if (!picking && (Pressed(ImGuiKey_GamepadFaceLeft) || Pressed(ImGuiKey_E))) ToggleActivities(s, model);
+        if (!picking && (Hot("MapActivitiesPad") || Hot("MapActivities"))) ToggleActivities(s, model);
         // ↑ expands World Activity, ↓ collapses then closes it. While a panel is being walked, arrows move focus.
         if (!picking && !navigating && Pressed(ImGuiKey_UpArrow)) ExpandActivities(s, true);
         if (!picking && !navigating && Pressed(ImGuiKey_DownArrow)) ExpandActivities(s, false);
@@ -226,12 +227,12 @@ namespace fo76mm::ui {
             ImGui::SetNavCursorVisible(false);
             s.navWalking = false;
         }
-        if (!picking && ((s.startArmed && Pressed(ImGuiKey_GamepadStart)) || Pressed(ImGuiKey_O))) ToggleOptions(s);
-        if (Pressed(ImGuiKey_L) && !pipboy && !picking) ToggleLocations(s, true);
-        if (Pressed(ImGuiKey_T) && !pipboy && !picking) OpenPhotoMode(s, model);
+        if (!picking && ((s.startArmed && Hot("MapOptionsPad")) || Hot("MapOptions"))) ToggleOptions(s);
+        if (Hot("MapLocations") && !pipboy && !picking) ToggleLocations(s, true);
+        if (Hot("MapPhotoMode") && !pipboy && !picking) OpenPhotoMode(s, model);
 
-        const bool zoomIn = Pressed(ImGuiKey_GamepadR1) || Pressed(ImGuiKey_Equal) || Pressed(ImGuiKey_KeypadAdd);
-        const bool zoomOut = Pressed(ImGuiKey_GamepadL1) || Pressed(ImGuiKey_Minus) || Pressed(ImGuiKey_KeypadSubtract);
+        const bool zoomIn = Hot("MapZoomInPad") || Hot("MapZoomIn") || Hot("MapZoomInKeypad");
+        const bool zoomOut = Hot("MapZoomOutPad") || Hot("MapZoomOut") || Hot("MapZoomOutKeypad");
         if (zoomIn != zoomOut && !s.nukeCandidate) {
             const auto& mouse = ImGui::GetIO().MousePos;
             const bool onScreen = ImGui::IsMousePosValid() && mouse.x >= 0 && mouse.y >= 0 && mouse.x < frame.width &&

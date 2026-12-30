@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include <nlohmann/json_fwd.hpp>
+#include <array>
 #include <set>
 #include <unordered_map>
 #include <chrono>
@@ -58,7 +59,7 @@ namespace fo76mm {
         void LaunchMission(const std::string& kind, int choice);
         void PhotoGallery(const std::string& request);
         void Input(const char* action, double x = 0, double y = 0);
-        void CycleWorld(int direction, const std::string& expectedWorld);
+        void CycleWorld(int direction, const std::string& expectedWorld, const std::string& target = {});
         void CenterPlayer();
         std::uint32_t ActivateNukeLayer(RE::TESObjectREFR* center, float radius);
 
@@ -78,7 +79,7 @@ namespace fo76mm {
 
         // Gated on discovery unless ftAll; `interior` travels to the marker's linked interior arrival point.
         // Marshals to the game thread.
-        void Travel(std::uint32_t objid, bool ftAll, const std::string& expectedWorld, bool interior,
+        void Travel(std::uint64_t id, bool ftAll, const std::string& expectedWorld, bool interior,
             std::uint32_t request, std::uint32_t quote, bool previewOnly = false);
 
         // px, py are map pixels.
@@ -104,12 +105,14 @@ namespace fo76mm {
         std::vector<float> floorCuts_;
         std::string lastFloors_;
         MapPack interiorPack_;
+        // The HUD map's frame and the player's window in it, which move while the country stays one world.
+        std::array<double, 6> hudFrame_{};
         std::chrono::steady_clock::time_point nextHudActors_, nextHudQuests_;
         // The minimap's sight filter: by actor form id, whether the player could see it and when that was checked.
         std::unordered_map<std::uint32_t, std::pair<bool, std::chrono::steady_clock::time_point>> sight_;
         // What the engine's faction calls said about an actor, by form id, kept briefly: each call walks factions.
         struct ActorFacts {
-            bool hostile = false, vendor = false;
+            bool dead = false, loot = false, hostile = false, vendor = false;
             int reaction = 0;
             std::chrono::steady_clock::time_point until;
         };
@@ -146,6 +149,10 @@ namespace fo76mm {
         void AppendPowerArmor(nlohmann::json& markers);
         nlohmann::json AppendObjectiveAreas(nlohmann::json& entries, nlohmann::json& markers);
         nlohmann::json EnumerateNearbyActors();
+        // B21_Teams members far from the player too, and the team portrait on those already listed.
+        void AppendTeam(nlohmann::json& markers);
+        // Fallout 4's caravan traders at any distance on the full-screen map, when the player turned them on.
+        void AppendTravelingVendors(nlohmann::json& markers);
 
         // Frame uses the precomputed affine, Mnam builds one from the worldspace's WORLD_MAP_DATA cell box, Survey
         // uses the survey transform.
@@ -154,13 +161,14 @@ namespace fo76mm {
         // Affine-mode packs only.
         nlohmann::json EnumerateMarkers(const MapPack& w);
         nlohmann::json EnumerateWorkshops();
-        nlohmann::json EnumerateSupplyLines();
+        nlohmann::json EnumerateSupplyLines(const nlohmann::json& workshops);
 
         void WorldToPx(double wx, double wy, double& px, double& py) const;
         void PxToWorld(double px, double py, double& wx, double& wy) const;
 
         std::atomic_bool open_{false};
         bool            pipboy_{false};
+        const RE::TESWorldSpace* waypointWorld_{nullptr};  // where the game's own custom marker was last put
         const MapPack*  trailWorld_{nullptr};
         const MapPack*  fogWorld_{nullptr};
         std::uint64_t fogRevision_{};
@@ -188,6 +196,7 @@ namespace fo76mm {
         std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::string>> eventMapData_;
         std::string enemyLevels_{"off"};
         bool paidTravel_{false};
+        double travelCostMultiplier_{1.0};
         bool opensPipboy_{false};
         bool opensStandardPipboy_{false};
         bool glanceHold_{false};

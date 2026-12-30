@@ -13,6 +13,7 @@
 #include "fusionui/fo4/MenuRefs.h"
 
 #include <fusionframework/Hooks.h>
+#include <fusionframework/InputFlags.h>
 
 #include <RE/B/BSModelDB.h>
 #include <RE/N/NiCloningProcess.h>
@@ -249,9 +250,8 @@ namespace fo76mm::realtime_pipboy {
             if (auto* input = RE::BSInputEnableManager::GetSingleton()) {
                 constexpr auto kMoveLook = std::to_underlying(RE::UserEvents::USER_EVENT_FLAG::kMovement) |
                                            std::to_underlying(RE::UserEvents::USER_EVENT_FLAG::kLooking);
-                const auto forced = std::to_underlying(input->forceEnableInputUserEventsFlags.get());
-                const auto enabled = std::to_underlying(input->cachedInputUserEventsFlags.get());
-                s.controlsLocked = (forced & kMoveLook) == 0 && (enabled & kMoveLook) != kMoveLook;
+                const auto flags = fusionframework::input::ReadFlags(*input);
+                s.controlsLocked = (flags.forcedUser & kMoveLook) == 0 && (flags.user & kMoveLook) != kMoveLook;
             }
             auto* root = FirstPerson3D();
             s.noScreen = !root || !root->GetObjectByName(RE::BSFixedString(kScreenGeometry));

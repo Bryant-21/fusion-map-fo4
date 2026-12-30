@@ -19,17 +19,18 @@ namespace fo76mm::pipboy_input {
         bool consume = false;  // the Pip-Boy does not
     };
 
-    // `code`: FO4 ButtonEvent idCode (Win32 virtual key, mouse button, XInput button bit).
-    inline Route RouteButton(Device device, std::uint32_t code, bool pressed, bool cursorOnMap, MapWants wants) {
+    // `code`: FO4 ButtonEvent idCode (Win32 virtual key, mouse button, XInput button bit). `shortcut`: the player bound
+    // it to one of the map's keys that work here (ui/Shortcuts.h).
+    inline Route RouteButton(Device device, std::uint32_t code, bool pressed, bool cursorOnMap, MapWants wants, bool shortcut = false) {
         if (wants.binding && pressed && device != Device::Mouse) return {.forward = true, .consume = true};
         Route route;
-        switch (device) {
+        if (shortcut && device != Device::Mouse) route.forward = route.consume = true;
+        else switch (device) {
         case Device::Keyboard:
             switch (code) {
             case 0x1B: route.forward = route.consume = wants.back || wants.typing; break;            // Esc
             case 0x25: case 0x27: route.forward = route.consume = wants.navigating || wants.typing; break;  // ← →
-            case 0x0D: case 0x20: case 0x26: case 0x28: case 'E': case 'O': case 0xBB: case 0xBD: case 0xBC: case 0xBE:
-            case 0x6B: case 0x6D:  // Enter, Space, ↑ ↓, E, O, = - , . and keypad + -
+            case 0x0D: case 0x20: case 0x26: case 0x28:  // Enter, Space, ↑ ↓
                 route.forward = route.consume = true;
                 break;
             default: route.forward = route.consume = wants.typing; break;
@@ -43,7 +44,7 @@ namespace fo76mm::pipboy_input {
             switch (code) {
             case 0x1000: route.forward = route.consume = cursorOnMap; break;  // A clicks at the Pip-Boy's cursor
             case 0x2000: route.forward = route.consume = wants.back; break;   // B
-            case 0x8000: case 0x0010: case 0x0001: case 0x0002:                 // Y, Start, D-pad ↑ ↓
+            case 0x0001: case 0x0002:  // D-pad ↑ ↓
                 route.forward = route.consume = true;
                 break;
             case 0x0004: case 0x0008: route.forward = route.consume = wants.navigating; break;  // D-pad ← →

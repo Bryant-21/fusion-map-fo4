@@ -32,7 +32,7 @@ namespace fo76mm {
             {"corpses", true}, {"vendors", true},
             {"legendaryOnly", false}, {"detectedOnly", false}, {"actorRadius", 8192},
             {"textSize", 1.0}, {"interfaceScale", 1.0}, {"alternateColors", false}, {"clusters", true}, {"legend", false},
-            {"questMarkerPreview", true}, {"paidTravel", false}, {"travelFromAllInteriors", false}, {"survivalFastTravel", false}, {"arrowQuestNames", false}, {"colorblindPalette", "off"},
+            {"questMarkerPreview", true}, {"paidTravel", false}, {"travelCostMultiplier", 1.0}, {"travelFromAllInteriors", false}, {"survivalFastTravel", false}, {"instantFastTravel", false}, {"arrowQuestNames", false}, {"colorblindPalette", "off"},
             {"questTab", "all"}, {"questSort", "tracked"}, {"questArt", true},
             {"uiColor", "hud"}, {"workshopMode", "standard"}, {"mOpens", "fullscreen"},
             {"glanceRange", 12288.0}, {"glanceRealistic", false}, {"glanceHold", false}, {"pauseGame", true}, {"twelveHourClock", false}, {"fogOfWar", false}, {"interiorDoors", false}, {"outdoorDoors", false}, {"outdoorDoorRange", 4096.0}, {"townNames", false},
@@ -42,6 +42,7 @@ namespace fo76mm {
             {"minimapNorthUp", false}, {"minimapOpacity", 1.0}, {"minimapIconScale", 1.0},
             {"minimapEnemyShape", "icon"}, {"minimapFriendlyShape", "icon"}, {"minimapCompanionShape", "icon"},
             {"minimapQuestEdge", "inside"}, {"minimapSightOnly", false}, {"minimapEnemiesInCombat", false},
+            {"teamMap", true}, {"teamMinimap", true}, {"travelingVendors", false},
             {"iconEnemyColor", ""}, {"iconFriendlyColor", ""}, {"iconCompanionColor", ""},
             {"iconQuestColor", ""}, {"iconPlayerColor", ""},
             {"recordTrail", true}, {"showTrail", true}, {"trailInterval", 5},
@@ -107,6 +108,11 @@ namespace fo76mm {
             if (key == "outdoorDoorRange" && source[key].is_number()) {
                 const double number = source[key];
                 if (std::isfinite(number)) value = std::clamp(number, 1024.0, 8192.0);
+            }
+            // Quarter steps keep the fare exact: 60 x 1.1 is 66.000...01 in a double and would round up to 67.
+            if (key == "travelCostMultiplier" && source[key].is_number()) {
+                const double number = source[key];
+                if (std::isfinite(number)) value = std::clamp(std::round(number * 4) / 4, 1.0, 10.0);
             }
             if (key == "enemyLevels" && source[key].is_string() &&
                 (source[key] == "off" || source[key] == "tooltips" || source[key] == "map")) value = source[key];

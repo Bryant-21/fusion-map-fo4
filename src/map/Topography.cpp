@@ -12,6 +12,13 @@ namespace fo76mm::topo {
         return -1;
     }
 
+    std::string_view DefaultTerrainStyle(std::string_view world, std::string_view plugin) {
+        const auto same = [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); };
+        if (std::ranges::equal(world, std::string_view{"Tamriel"}, same) &&
+            std::ranges::equal(plugin, std::string_view{"Skyrim.esm"}, same)) return kSkyrimRelief;
+        return Styles[0].id;
+    }
+
     std::string CacheKey(std::string_view worldspace) {
         if (worldspace.empty() || worldspace.size() > 128) return {};
         std::string key;

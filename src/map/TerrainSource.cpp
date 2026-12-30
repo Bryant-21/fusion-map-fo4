@@ -216,7 +216,8 @@ namespace fo76mm::topo {
             }
             const auto spanX = static_cast<std::int64_t>(maxX) - minX + 1, spanY = static_cast<std::int64_t>(maxY) - minY + 1;
             int stride = 1;
-            while (std::max(spanX, spanY) * 32 / stride >= kMaxSide && stride <= 32) stride *= 2;
+            const int limit = request.overview ? 513 : kMaxSide;
+            while (std::max(spanX, spanY) * 32 / stride >= limit && stride <= 32) stride *= 2;
             if (stride > 32) throw std::runtime_error("This world exceeds the terrain sampling limit");
             const int samples = 32 / stride;
             auto& t = result.terrain;
@@ -231,7 +232,8 @@ namespace fo76mm::topo {
             for (const auto& [_, c] : cells) {
                 if (stop.stop_requested()) return {};
                 const int col = (c->x - minX) * samples, row = (maxY - c->y) * samples;
-                const float water = std::isfinite(c->waterHeight) && std::abs(c->waterHeight) < 1e20F ? c->waterHeight : source.water;
+                // Some converted Skyrim cells store a negative water plane as an unsigned 32-bit height.
+                const float water = std::abs(c->waterHeight) < 0x1p31F ? c->waterHeight : source.water;
                 for (int y = 0; y <= samples; ++y) for (int x = 0; x <= samples; ++x) {
                     const auto index = static_cast<std::size_t>(row + y) * t.width + col + x;
                     const auto height = (*c->heights)[(32 - y * stride) * 33 + x * stride];
@@ -244,8 +246,14 @@ namespace fo76mm::topo {
                 t.minHeight = std::min(t.minHeight, heights[i]); t.maxHeight = std::max(t.maxHeight, heights[i]);
             }
             const double range = std::max(static_cast<double>(t.maxHeight) - t.minHeight, 1.0);
+            // On the Regions overview, empty cells around islands use the world's submerged default ground.
+            const bool ocean = request.overview && source.land < source.water;
             for (std::size_t i = 0; i < count; ++i) {
                 if ((i & 0xFFFF) == 0 && stop.stop_requested()) return {};
+                if (ocean && !result.rgba[i * 4 + 3]) {
+                    result.rgba[i * 4 + 2] = 255;
+                    result.rgba[i * 4 + 3] = 255;
+                }
                 const double normalized = std::clamp((static_cast<double>(heights[i]) - t.minHeight) / range, 0.0, 1.0);
                 const auto packed = static_cast<unsigned>(std::lround(normalized * 65535));
                 result.rgba[i * 4] = static_cast<std::uint8_t>(packed >> 8);
@@ -275,7 +283,7 @@ namespace fo76mm::topo {
 
     bool Request::operator==(const Request& b) const {
         return world == b.world && plugin == b.plugin && object == b.object && bounds.left == b.bounds.left &&
-               bounds.top == b.bounds.top && bounds.right == b.bounds.right && bounds.bottom == b.bounds.bottom;
+               bounds.top == b.bounds.top && bounds.right == b.bounds.right && bounds.bottom == b.bounds.bottom && overview == b.overview;
     }
     Raster ReadTerrain(const std::vector<std::filesystem::path>& plugins, const Request& request,
                        std::stop_token stop, std::atomic<int>* progress) {

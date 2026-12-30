@@ -8,9 +8,11 @@
 #include "map/PipboyInputPolicy.h"
 #include "map/PipboyPagePolicy.h"
 #include "ui/MapClient.h"
+#include "ui/Shortcuts.h"
 #include "ui/Views.h"
 #include "client/ClientRuntime.h"
 #include "core/InputTranslate.h"
+#include "fusionframework/Config.h"
 #include "fusionframework/InputHandlers.h"
 
 #include <d3d11.h>
@@ -133,7 +135,8 @@ namespace fo76mm::pipboy {
                     cursorX_ = static_cast<float>(*mouseX * width_ / localW);
                     cursorY_ = static_cast<float>(*mouseY * height_ / localH);
                 }
-                SetActive(!pipboy.showingModalMessage && !pipboy.pipboyHiddenByAnotherMenu);
+                // The counter is up while the perk chart, a book, a terminal or the console lies over the Pip-Boy.
+                SetActive(!pipboy.disableInputCounter && !pipboy.showingModalMessage && !pipboy.pipboyHiddenByAnotherMenu);
             }
 
             void Draw(const fusionui::FrameContext& frame) override {
@@ -247,8 +250,11 @@ namespace fo76mm::pipboy {
                     if (event->QJustPressed() && event->QUserEvent() == "LShoulder") map_.toggleSupplyLines_ = true;
                     const auto code = static_cast<std::uint32_t>(event->idCode);
                     const auto device = Device(event->device.get());
+                    const int key = event->device == RE::INPUT_DEVICE::kGamepad ? fusionui::keys::FromGamepadMask(code)
+                                    : event->device == RE::INPUT_DEVICE::kKeyboard ? static_cast<int>(code) : 0;
                     const auto route = pipboy_input::RouteButton(PolicyDevice(device), code, event->value > 0.0F, map_.CursorOnMap(),
-                                                                 {map_.typing_, map_.back_, map_.navigating_, map_.binding_});
+                                                                 {map_.typing_, map_.back_, map_.navigating_, map_.binding_},
+                                                                 ui::shortcuts::PipboyTakes(key, event->value > 0.0F ? fusionui::keys::HeldPadButton(fusionui::keys::HeldModifiers()) : -1));
                     if (route.forward) map_.Feed({fusionui::core::RawKind::Button, device, code, event->value, event->heldDownSecs, 0, 0, 0});
                     if (route.consume) const_cast<RE::ButtonEvent*>(event)->disabled = true;
                 }
@@ -347,7 +353,7 @@ namespace fo76mm::pipboy {
                 for (UINT row = 0; row < desc.Height; ++row)
                     out.write(static_cast<const char*>(mapped.pData) + row * mapped.RowPitch, desc.Width * 4);
                 frame.context->Unmap(staging.Get(), 0);
-                spdlog::info("Pip-Boy map: captured {}x{} frame to {}", desc.Width, desc.Height, path.string());
+                spdlog::info("Pip-Boy map: captured {}x{} frame to {}", desc.Width, desc.Height, fusionframework::config::Utf8(path));
             }
 
             bool CreateTexture(UINT width, UINT height) {

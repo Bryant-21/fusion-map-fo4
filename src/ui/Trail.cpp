@@ -77,7 +77,7 @@ namespace fo76mm::ui {
         if (panel::Begin("##trailControls", {40 * px, bottom}, {0, 1},
                          std::min(820 * px * static_cast<float>(prefs.textScale), frame.width - 80 * px),
                          bottom - 112 * px, px, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-            panel::Heading(i18n::Text("EXPLORATION TRAIL").c_str());
+            panel::Heading(i18n::Text("JOURNEY").c_str());
             if (panel::Button(i18n::Text("Current session").c_str(), !prefs.trailAllSessions, px)) { prefs.trailAllSessions = false; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", i18n::Text("A session begins when you load a save or start a new game.").c_str());
             ImGui::SameLine();
@@ -170,7 +170,7 @@ namespace fo76mm::ui {
                     ImGui::TableNextColumn();
                     if (panel::Toggle(i18n::Text("Record outdoor movement").c_str(), prefs.recordTrail, px)) { prefs.recordTrail = !prefs.recordTrail; changed = true; }
                     ImGui::TableNextColumn();
-                    if (panel::Toggle(i18n::Text("Show trail on map").c_str(), prefs.showTrail, px)) { prefs.showTrail = !prefs.showTrail; changed = true; }
+                    if (panel::Toggle(i18n::Text("Show journey on map").c_str(), prefs.showTrail, px)) { prefs.showTrail = !prefs.showTrail; changed = true; }
                     ImGui::EndTable();
                 }
                 ImGui::SetNextItemWidth(-FLT_MIN);

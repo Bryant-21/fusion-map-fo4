@@ -195,8 +195,8 @@ namespace fo76mm::ui {
         void ObjectiveLine(const Objective& o, float px) {
             const auto& fonts = theme::Fonts();
             const char* mark = o.state == Objective::State::Done ? "\xE2\x9C\x93" : o.state == Objective::State::Failed ? "\xC3\x97" : "\xE2\x97\x86";
-            const ImU32 color = o.state == Objective::State::Done ? kDone : o.state == Objective::State::Failed ? kFailed : theme::Ink();
-            const ImU32 markColor = o.state == Objective::State::Failed ? kFailed : fusionui::kit::Accent();
+            const ImU32 color = o.state == Objective::State::Done ? theme::Muted(kDone) : o.state == Objective::State::Failed ? theme::WarningInk(kFailed) : theme::Ink();
+            const ImU32 markColor = o.state == Objective::State::Failed ? theme::WarningInk(kFailed) : fusionui::kit::Accent();
             const ImVec2 at = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddText(fonts.regular, Text(14), {at.x, at.y + 3 * px}, markColor, mark);
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 23 * px);
@@ -551,8 +551,8 @@ namespace fo76mm::ui {
                 if (item.detail->objectives.empty())
                     WrappedText(fonts.regular, Text(18), theme::Secondary(), i18n::Text("No displayed objectives are available."));
                 for (const auto& [state, label, color] : {std::tuple{Objective::State::Active, "Pending", theme::Ink()},
-                                                          std::tuple{Objective::State::Done, "Completed", kDone},
-                                                          std::tuple{Objective::State::Failed, "Failed", kFailed}}) {
+                                                          std::tuple{Objective::State::Done, "Completed", theme::Muted(kDone)},
+                                                          std::tuple{Objective::State::Failed, "Failed", theme::WarningInk(kFailed)}}) {
                     const auto count = std::count_if(item.detail->objectives.begin(), item.detail->objectives.end(),
                                                      [&](const Objective& o) { return o.state == state && !o.text.empty(); });
                     if (!count) continue;

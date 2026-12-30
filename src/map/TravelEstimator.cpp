@@ -2,6 +2,10 @@
 #include "map/TravelEstimator.h"
 
 #include "GameIDs.h"
+#include "fusionframework/Api.h"
+#include "fusionframework/contracts/FusionWorld.h"
+#include "map/InstantTravel.h"
+#include "map/MapRegistry.h"
 #include "map/TravelTime.h"
 
 #include <algorithm>
@@ -45,6 +49,19 @@ namespace fo76mm::travel_time {
             }
             alignas(16) std::byte data[0x60]{};  // the engine's is 0x48
         };
+
+        // With no door to go by, the engine lets no time pass. Fusion World makes it the way over land between the worlds it joins.
+        double WayAcross(const RE::TESObjectREFR& marker, const RE::TESWorldSpace* world) {
+            const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+            RE::TESWorldSpace* here = nullptr;
+            RE::NiPoint3 at;
+            auto& registry = MapRegistry::Get();
+            if (!FUSIONFRAMEWORK_API_HAS(atlas, travel) || !registry.PlayerMapPosition(here, at)) return 0;
+            const auto from = registry.AtlasOffset(here), to = registry.AtlasOffset(world);
+            if (!from || !to) return 0;
+            const auto& stop = marker.data.location;
+            return std::hypot(from->first + at.x - to->first - stop.x, from->second + at.y - to->second - stop.y);
+        }
     }
 
     Estimator::Estimator() {
@@ -94,6 +111,7 @@ namespace fo76mm::travel_time {
 
     std::optional<double> Estimator::Minutes(RE::TESObjectREFR& marker, RE::TESWorldSpace* world) {
         if (!player_) return std::nullopt;
+        if (instant_travel::Enabled()) return 0.0;
         // The player arrives at the nearest ref linked from the marker, which the engine measures to.
         constexpr int kMaxLinks = 16;
         double best = std::numeric_limits<double>::infinity();
@@ -101,7 +119,12 @@ namespace fo76mm::travel_time {
         if (!link) best = Distance(marker, world).value_or(best);
         for (int i = 0; link && i < kMaxLinks; ++i, link = link->GetLinkedRef(nullptr))
             best = std::min(best, Distance(*link, world).value_or(best));
-        // With no way there on foot, the engine lets no time pass.
-        return GameMinutes(std::isfinite(best) ? best : 0, walkSpeed_, speedMult_, timeScale_);
+        return Minutes(std::isfinite(best) ? best : WayAcross(marker, world));
+    }
+
+    std::optional<double> Estimator::Minutes(double distance) {
+        if (!player_) return std::nullopt;
+        if (instant_travel::Enabled()) return 0.0;
+        return GameMinutes(distance, walkSpeed_, speedMult_, timeScale_);
     }
 }

@@ -34,7 +34,8 @@ namespace fo76mm::gamefiles {
         }
 
         std::vector<std::byte> ReadLoose(const std::string& path, std::size_t maxBytes) {
-            std::ifstream in(std::filesystem::path("Data") / path, std::ios::binary | std::ios::ate);
+            // A plain string: filesystem::path throws on a record's letters that are none in the system code page.
+            std::ifstream in("Data\\" + path, std::ios::binary | std::ios::ate);
             if (!in) return {};
             std::vector<std::byte> bytes((std::min)(static_cast<std::size_t>(in.tellg()), maxBytes));
             in.seekg(0);

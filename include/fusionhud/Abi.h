@@ -40,7 +40,8 @@ typedef struct FUSIONHUD_Actor {
 /* Player status the stock HUD has no meter for. Fills are 0..1; < 0 hides that meter. */
 enum {
     FUSIONHUD_STATUS_HUNGER = 1u, FUSIONHUD_STATUS_THIRST = 2u, FUSIONHUD_STATUS_FERAL = 4u, FUSIONHUD_STATUS_GLOW = 8u,
-    FUSIONHUD_STATUS_NO_NEEDS = 16u, FUSIONHUD_STATUS_INSIDE_AREA = 32u
+    FUSIONHUD_STATUS_NO_NEEDS = 16u, FUSIONHUD_STATUS_INSIDE_AREA = 32u, FUSIONHUD_STATUS_HYGIENE = 64u,
+    FUSIONHUD_STATUS_TEMPERATURE = 128u, FUSIONHUD_STATUS_AMBIENT_TEMPERATURE = 256u, FUSIONHUD_STATUS_WIND_SPEED = 512u
 };
 typedef struct FUSIONHUD_Status {
     uint32_t size, set;
@@ -49,14 +50,23 @@ typedef struct FUSIONHUD_Status {
     float glow;           /* radiation glow on the health bar */
     int32_t noNeeds;      /* hide hunger and thirst, even the host's survival fallback */
     int32_t insideArea;   /* the player stands in a quest area: the compass rolls its area art on */
+    float hygiene;        /* 0 filthy .. 1 clean, in every difficulty; written only when `size` covers it */
+    /* Readouts beside the needs meters, in every difficulty and written only when `size` covers them. Temperatures are
+       in degrees Fahrenheit, below -459.67 hides; wind is in mph, below 0 hides. The HUD shows the player's units. */
+    float temperature;          /* body temperature */
+    float ambientTemperature;   /* the air around the player */
+    float windSpeed;
 } FUSIONHUD_Status;
 
 /* A boss health bar under the compass (up to three; the first shows). */
+enum { FUSIONHUD_ENCOUNTER_HOSTILE_TARGET = 1u };
 typedef struct FUSIONHUD_Encounter {
     uint32_t size;
     uint32_t id;
     const char* name;
     float health;
+    /* Full-width so an older row's trailing padding cannot be read as flags. */
+    uint64_t flags;
 } FUSIONHUD_Encounter;
 typedef struct FUSIONHUD_EncounterSink {
     void* host;
@@ -237,6 +247,7 @@ typedef struct FUSIONHUD_ChallengeDone {
     const char* rewardLabel;
     const char* rewardValue;
     float age;
+    const char* rewardIcon;  // appended: icon key drawn instead of rewardLabel
 } FUSIONHUD_ChallengeDone;
 
 typedef struct FUSIONHUD_Revive {
@@ -385,14 +396,43 @@ typedef struct FUSIONHUD_TeamRow {
     /* The voice icon beside the row: 0 none, 1 mic, 2 speaking, 3 muted, 4 channel (hud::TeamMember::Voice). A row
        whose `size` ends before it reads as 0. */
     int32_t voice;
+    /* Was the struct's tail padding before `vehicle`, so a row of that size may hold anything here: never read. */
+    int32_t reserved;
+    /* A steering wheel on the row: 0 none, 1 will drive (faded), 2 driving now. A row whose `size` ends before it reads
+       as 0. */
+    int32_t vehicle;
+    /* Was the struct's tail padding before `status`, so a row of that size may hold anything here: never read. */
+    int32_t reserved2;
+    /* One status icon on the row, where the wheel was: 0 none (following), 1 downed, 2 attacking, 3 driving, 4 will
+       drive (faded wheel), 5 riding, 6 holding position, 7 busy. Set, it replaces `vehicle`; a row whose `size` ends
+       before it shows `vehicle` as 3 or 4. */
+    int32_t status;
+    /* Was the struct's tail padding before `ap`, so a row of that size may hold anything here: never read. */
+    int32_t reserved3;
+    /* Action points, 0-1 of max: a thin bar under health. Negative hides it; a row whose `size` ends before it reads
+       as -1. */
+    float ap;
+    /* Stimpaks and grenades (mines included) carried, drawn under the bar. Negative hides each; a row whose `size`
+       ends before them reads as -1. */
+    int32_t stimpaks, grenades;
 } FUSIONHUD_TeamRow;
 /* Portrait look. shape: 0 square, 1 rounded, 2 circle. background: 0 none, 1 grey, 2 HUD colour, 3 solid grey,
-   4 solid HUD colour. `portrait` is the side in stage units. */
+   4 solid HUD colour. border: 0 none, 1 outline, 2 soft (an outline fading outward; older hosts draw it as 1).
+   `portrait` is the side in stage units. */
 typedef struct FUSIONHUD_TeamLook {
     uint32_t size;
     float portrait;
     int32_t shape, background;
     int32_t border, shadow, compact;
+    /* Nonzero: the host draws each member's equipped weapon beside the row. A look whose `size` ends before it reads
+       as 0. */
+    int32_t weapon;
+    /* 0-1, multiplies the alpha of the tile behind each portrait and of its drop shadow. A look whose `size` ends
+       before it reads as 1. */
+    float backgroundOpacity;
+    /* Nonzero: the host multiplies each portrait by its row colour, so greyscale pictures come out in the HUD colour.
+       A look whose `size` ends before it reads as 0. */
+    int32_t tint;
 } FUSIONHUD_TeamLook;
 typedef struct FUSIONHUD_TeamSink {
     void* host;
@@ -566,7 +606,8 @@ typedef struct FUSIONHUD_PipboyTabListSink {
 /* A row of a provider tab's list. `id` is the provider's and stable between calls: the cursor follows it. `indent` steps it
    right; `header` makes it a group row (accept sends "toggle" instead of "accept"). On an ITEM tab, `equipped` marks the
    row as an equipped item does (FUSIONHUD_PIPBOY_ROW_RIGHT: the equipped box, FUSIONHUD_PIPBOY_ROW_LEFT: the left hand's
-   mark) and `icon` names its icon: "spell". */
+   mark), `icon` names its icon ("spell") and `model` is the form ID of the object whose model turns in the item preview
+   (a spell's tome; 0 none). */
 enum { FUSIONHUD_PIPBOY_ROW_LEFT = 1u, FUSIONHUD_PIPBOY_ROW_RIGHT = 2u };
 typedef struct FUSIONHUD_PipboyTabRow {
     uint32_t size;
@@ -576,6 +617,7 @@ typedef struct FUSIONHUD_PipboyTabRow {
     int32_t header;
     uint32_t equipped;
     const char* icon;
+    uint32_t model;
 } FUSIONHUD_PipboyTabRow;
 /* A detail line of the selected row: wrapped text, and a meter under it while `meter` >= 0 (0..1) with a tick at `marker`
    (0..1, < 0 none). On an ITEM tab a line with a `value` is a stat row of the item card (`text` its label), one without is
@@ -726,9 +768,30 @@ typedef struct FUSIONHUD_RepairFrame {
     /* Nonempty localized hint opts into repairAction("barter") after discard confirmation.
        The provider closes its window and opens barter for its own vendor. */
     const char* barterLabel;
+    /* Optional confirm-panel action. A nonempty label enables repairAction("alternate") without closing. */
+    const char* alternateLabel;
 } FUSIONHUD_RepairFrame;
 
 /* ---- Inspect card (UI thread: ExamineMenu's frame) ---- */
+
+/* Optional inspectItem output for inspect, workbench, container and barter cards. Each provider
+   may submit one localized row, in provider order. The host copies all strings during add.
+   Check FUSIONHUD_HAS on requirementSink and the tag before dereferencing it. If unavailable
+   or add returns zero, the provider may supply an ordinary effect instead. */
+#define FUSIONHUD_REQUIREMENT_ROWS_V1 UINT64_C(0x4655484452455101)
+typedef struct FUSIONHUD_RequirementCell {
+    uint32_t size;
+    const char* text;         /* Required fallback, e.g. "Strength 6". */
+    const char* value;        /* Compact value beside the icon, e.g. "6". */
+    const char* icon;         /* Optional HUD key, e.g. "fhg:fist". */
+    int32_t unmet;            /* Nonzero uses the negative colour. */
+    const char* fallbackIcon; /* Optional second key if icon has no runs. */
+} FUSIONHUD_RequirementCell;
+typedef struct FUSIONHUD_RequirementSink {
+    void* host;
+    int32_t (*add)(void* host, const char* label, const FUSIONHUD_RequirementCell* first,
+                   const FUSIONHUD_RequirementCell* second);  /* second may be NULL */
+} FUSIONHUD_RequirementSink;
 
 /* The item on Fusion HUD's inspect / workbench card. `menu` is RE::ExamineMenu*, `object` its current
    RE::TESBoundObject*, `extra` the inventory stack's RE::ExtraDataList* (NULL for none). `workbench` != 0: the
@@ -744,6 +807,9 @@ typedef struct FUSIONHUD_InspectSubject {
     uint32_t stackIndex;
     int32_t transfer;
     int32_t workbenchHints; /* != 0: this host draws hints with FUSIONHUD_InspectHint::workbench set; an older one has no field */
+    uint64_t requirementTag;
+    const FUSIONHUD_RequirementSink* requirementSink; /* borrowed during inspectItem only */
+    const void* previewInstance; /* Borrowed RE::TBO_InstanceData* during inspectItem for weapon mod previews, otherwise NULL. */
 } FUSIONHUD_InspectSubject;
 
 /* An effect line over the card (legendary effects). Lines sort by stars, keeping provider order within a tier. A
@@ -779,7 +845,8 @@ typedef struct FUSIONHUD_InspectItem {
 /* A hint on the Inspect card, drawn before the stock Exit hint. `key` is the keycap text, `gamepad` a BSButtonHintData
    name ("Xenon_Y", "Xenon_L3"), `label` text or a $ translation key. The host calls inspectHint(id) on a click.
    At a workbench (the subject's `workbench`) only hints with `workbench` != 0 are drawn, after the game's own in the hint
-   bar. Keys the benches leave free: K, and RB ("Xenon_R1") on a pad.
+   bar. Keys the benches leave free: K, and RB ("Xenon_R1") on a pad; at the weapon, armor and recipe benches also the
+   triggers ("Xenon_L2", "Xenon_R2").
    `keyboard` is a Windows virtual key code: the host then reads that key and the `gamepad` button itself and calls
    inspectHint(id), but not while the player types or under another window. 0, as in a shorter struct: the provider reads its
    own. Who gets a key or button that several want: as for FUSIONHUD_HOTKEY_KEYBOARD. */
@@ -800,9 +867,21 @@ typedef struct FUSIONHUD_InspectHintSink {
 
 /* `hide` takes the card off screen for now (the provider's own dialog shows over Inspect). */
 enum { FUSIONHUD_INSPECT_HIDE = 1u };
+/* Optional inventory-level workbench mode. Rows are copied before the next provider.
+   Primary and secondary replace the stock Activate and Rename actions. */
+typedef struct FUSIONHUD_BenchMode {
+    uint32_t size;
+    const char *corner, *header, *primary, *secondary;
+    int32_t primaryEnabled, secondaryEnabled;
+    uint32_t count;
+    const FUSIONHUD_RepairCost* costs;
+    const int32_t* tagged;
+} FUSIONHUD_BenchMode;
+
 typedef struct FUSIONHUD_InspectFrame {
     uint32_t size, set;
     int32_t hide;
+    const FUSIONHUD_BenchMode* bench;
 } FUSIONHUD_InspectFrame;
 
 /* ---- Item lists (Pip-Boy inventory, transfer window, quick loot, workbench; main thread) ---- */
@@ -853,6 +932,8 @@ typedef struct FUSIONHUD_ItemRow {
     int32_t unique;
     uint32_t reservedV1; /* original tail padding */
     float conditionThreshold; /* optional, claimed with condition */
+    /* Optional, claimed with condition: the Pip-Boy ITEM card's CND bar, 40..160 wide and 14..30 tall. 0 keeps 80 x 18. */
+    float conditionBarWidth, conditionBarHeight;
 } FUSIONHUD_ItemRow;
 
 /* [ItemLists] in FusionHUD.toml (and each list's own switch): the list tools' switches (host API listOptions). `sort` 0 game, 1 name, 2 unit
@@ -1315,6 +1396,17 @@ typedef struct FUSIONHUD_Provider {
        Validate revision, inventory and price before charging. Publish a fresh frame or hide.
        Without this callback the legacy repairAction receives "pay,0,2,..." instead. */
     void (*repairCheckout)(void* user, uint64_t revision, const uint32_t* rows, uint32_t count);
+    /* Main thread, once each time the transfer window opens on `container` (a borrowed RE::TESObjectREFR*; not for
+       barter): a line the window shows after the container's name, such as how fast food spoils in it. The first
+       provider in priority order returning a nonempty string wins; the host copies it. */
+    const char* (*transferNotice)(void* user, const void* container);
+    /* UI thread, every frame of a workbench: hints that belong to the bench and not to its selected item, so its lists
+       without one (the recipe categories) show them too. `menu` is the RE::ExamineMenu*. The rules of a `workbench` hint
+       apply; inspectHint(id) is the call on a press or click. */
+    void (*benchHints)(void* user, const void* menu, FUSIONHUD_InspectHintSink* sink);
+    /* Main thread, once each time the transfer window opens on `container` (as transferNotice): the most weight it takes,
+       which the window shows beside the weight it holds. The first provider in priority order returning more than 0 wins. */
+    float (*containerCapacity)(void* user, const void* container);
 } FUSIONHUD_Provider;
 
 /* ---- The host ---- */
@@ -1429,6 +1521,10 @@ typedef const FUSIONHUD_Api* (*FUSIONHUD_GetApiFn)(void);
    screen pixels, in the calling client's style and the player's HUD layout. From a Fusion UI client's Draw only. */
 #define FUSIONHUD_QUICK_LOOT_PLACE "FUSIONHUD_QuickLootPlace"
 typedef void (*FUSIONHUD_QuickLootPlaceFn)(float* x, float* y);
+
+/* Confirm player damage to a non-actor vehicle. Any thread. Optional on older HUDs. */
+#define FUSIONHUD_VEHICLE_HIT "FUSIONHUD_VehicleHit"
+typedef void (*FUSIONHUD_VehicleHitFn)(void);
 
 #ifdef __cplusplus
 }

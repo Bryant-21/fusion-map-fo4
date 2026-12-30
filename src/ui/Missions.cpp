@@ -29,8 +29,9 @@ namespace fo76mm::ui {
         ImU32 MissionGold() { return fusionui::kit::Accent(); }
         constexpr ImU32 kChoiceFill = IM_COL32(0x22, 0x2B, 0x2F, 0xFF);
         constexpr ImU32 kChoiceOn = IM_COL32(0x39, 0x40, 0x44, 0xFF);
-        constexpr ImU32 kOrange = IM_COL32(0xB3, 0x4C, 0x00, 0xFF);
-        constexpr ImU32 kDestination = IM_COL32(0xD9, 0x58, 0x0C, 0xFF);
+        // The expedition board's orange is fo76's own; the other styles take their gold (the HUD colour).
+        ImU32 Orange() { return theme::Fo76() ? IM_COL32(0xB3, 0x4C, 0x00, 0xFF) : theme::Gold(); }
+        ImU32 Destination() { return theme::Fo76() ? IM_COL32(0xD9, 0x58, 0x0C, 0xFF) : theme::Gold(); }
         constexpr ImU32 kExpeditionFill = IM_COL32(24, 28, 29, 199);
         // Tales expedition menu buttons: the controller's Missions first, then its StoryQuests.
         constexpr int kExpeditionMissions = 5;
@@ -207,11 +208,13 @@ namespace fo76mm::ui {
             if (expedition) {
                 const float height = 74 * px;
                 const ImVec2 win = ImGui::GetWindowPos();
-                ImGui::GetWindowDrawList()->AddRectFilled({win.x, at.y}, {win.x + ImGui::GetWindowWidth(), at.y + height}, kOrange);
+                const ImVec2 barMin{win.x, at.y}, barMax{win.x + ImGui::GetWindowWidth(), at.y + height};
+                if (theme::Fo76()) ImGui::GetWindowDrawList()->AddRectFilled(barMin, barMax, Orange());
+                else theme::Plate(ImGui::GetWindowDrawList(), barMin, barMax);
                 ImGui::PushFont(fonts.bold, Text(60));
                 const float lineH = ImGui::GetTextLineHeight();
                 ImGui::SetCursorScreenPos({at.x, at.y + std::max(0.0F, (height - lineH) / 2)});
-                ImGui::TextColored(Vec(IM_COL32(0xFF, 0xFF, 0xEF, 0xFF)), "%s", title);
+                ImGui::TextColored(Vec(theme::Fo76() ? IM_COL32(0xFF, 0xFF, 0xEF, 0xFF) : theme::OnPlate()), "%s", title);
                 ImGui::PopFont();
                 ImGui::SetCursorScreenPos({at.x, at.y + std::max(height, lineH) + 24 * px});
             } else {
@@ -346,9 +349,10 @@ namespace fo76mm::ui {
                 const ImVec2 dest = ImGui::GetCursorScreenPos();
                 ImGui::PushFont(fonts.bold, Text(26));
                 const float destH = ImGui::GetTextLineHeight() + 10 * px;
-                list->AddRectFilledMultiColor(dest, {heroAt.x + fullW, dest.y + destH}, IM_COL32(132, 48, 10, 82), 0, 0, IM_COL32(132, 48, 10, 82));
+                const ImU32 band = theme::Fo76() ? IM_COL32(132, 48, 10, 82) : (theme::Gold() & ~IM_COL32_A_MASK) | 82u << IM_COL32_A_SHIFT;
+                list->AddRectFilledMultiColor(dest, {heroAt.x + fullW, dest.y + destH}, band, 0, 0, band);
                 ImGui::SetCursorScreenPos({dest.x + 10 * px, dest.y + 5 * px});
-                ImGui::TextColored(Vec(kDestination), "%s", row.destination.c_str());
+                ImGui::TextColored(Vec(Destination()), "%s", row.destination.c_str());
                 ImGui::PopFont();
                 ImGui::Dummy({0, 10 * px});
                 if (row.choice) {
@@ -360,7 +364,7 @@ namespace fo76mm::ui {
                     ImGui::TextColored(Vec(theme::Secondary()), "%s", type.c_str());
                     ImGui::PopFont();
                     const ImVec2 rule = ImGui::GetCursorScreenPos();
-                    list->AddLine(rule, {heroAt.x + fullW, rule.y}, kOrange, 2 * px);
+                    list->AddLine(rule, {heroAt.x + fullW, rule.y}, Orange(), 2 * px);
                     ImGui::Dummy({0, 6 * px});
                 }
                 if (!stories) Wrapped(fonts.bold, Text(21), theme::Secondary(), row.summary);
@@ -373,7 +377,7 @@ namespace fo76mm::ui {
             ImGui::EndGroup();
             ImGui::SetCursorScreenPos({heroAt.x, std::max(heroAt.y + heroH, ImGui::GetItemRectMax().y) + 28 * px});
             const ImVec2 rule = ImGui::GetCursorScreenPos();
-            list->AddLine(rule, {rule.x + fullW, rule.y}, kOrange, 2 * px);
+            list->AddLine(rule, {rule.x + fullW, rule.y}, Orange(), 2 * px);
             ImGui::Dummy({0, 18 * px});
 
             bool focused = false;
@@ -401,14 +405,14 @@ namespace fo76mm::ui {
                     }
                     focusFirst(on);
                     if (on) theme::Plate(list, at, {at.x + width, at.y + height});
-                    list->AddText({at.x + 14 * px, at.y + 7 * px}, on ? IM_COL32(0x11, 0x11, 0x11, 0xFF) : theme::Ink(), row.label.c_str());
+                    list->AddText({at.x + 14 * px, at.y + 7 * px}, on ? theme::OnPlate() : theme::Ink(), row.label.c_str());
                     ImGui::PopID();
                     ImGui::Dummy({0, 2 * px - ImGui::GetStyle().ItemSpacing.y});
                 }
                 ImGui::PopFont();
             } else {
                 ImGui::PushFont(fonts.bold, Text(30));
-                ImGui::TextColored(Vec(kDestination), "%s", i18n::Text("Districts").c_str());
+                ImGui::TextColored(Vec(Destination()), "%s", i18n::Text("Districts").c_str());
                 ImGui::PopFont();
                 const float areaH = std::max(135 * px, f.height * 0.18F);
                 const ImVec2 area = ImGui::GetCursorScreenPos();
@@ -437,7 +441,7 @@ namespace fo76mm::ui {
                     const ImVec2 max{min.x + text.x + 12 * px, min.y + text.y + 8 * px};
                     if (on) theme::Plate(list, min, max);
                     else list->AddText({min.x + 7 * px, min.y + 5 * px}, IM_COL32(0, 0, 0, 200), row.label.c_str());
-                    list->AddText({min.x + 6 * px, min.y + 4 * px}, on ? IM_COL32(0x11, 0x11, 0x11, 0xFF) : theme::Ink(), row.label.c_str());
+                    list->AddText({min.x + 6 * px, min.y + 4 * px}, on ? theme::OnPlate() : theme::Ink(), row.label.c_str());
                     ImGui::PopID();
                 }
                 ImGui::PopFont();
@@ -529,7 +533,7 @@ namespace fo76mm::ui {
         ImGui::SetNextWindowPos({frame.width / 2, frame.height / 2}, ImGuiCond_Always, {0.5F, 0.5F});
         ImGui::SetNextWindowSizeConstraints({width, 0}, {width, maxHeight});
         ImGui::PushStyleColor(ImGuiCol_WindowBg, expeditions ? theme::Fill(kExpeditionFill) : theme::WindowFill());
-        ImGui::PushStyleColor(ImGuiCol_Border, expeditions ? kOrange : theme::Edge());
+        ImGui::PushStyleColor(ImGuiCol_Border, expeditions ? Orange() : theme::Edge());
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, expeditions ? ImVec2{frame.width * 0.02F, 0} : ImVec2{24 * px, 24 * px});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, expeditions ? px : 2 * px);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);

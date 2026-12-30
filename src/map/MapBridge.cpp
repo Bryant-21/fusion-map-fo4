@@ -2,6 +2,8 @@
 #include "map/MapBridge.h"
 #include "ui/UiText.h"
 #include "map/MapRegistry.h"
+#include "fusionframework/contracts/FusionWorld.h"
+#include "map/Country.h"
 #include "map/RegionData.h"
 #include "map/MapHotkey.h"
 #include "map/MapCellPolicy.h"
@@ -14,6 +16,8 @@
 #include "map/MapTransform.h"
 #include "map/MapOverlayData.h"
 #include "map/NearbyActorPolicy.h"
+#include "fusionframework/Api.h"
+#include "fusionframework/contracts/B21Teams.h"
 #include "map/MapPins.h"
 #include "map/TrailRecorder.h"
 #include "map/EventMapData.h"
@@ -34,12 +38,14 @@
 #include "map/MapModel.h"
 #include "map/InteriorFloors.h"
 #include "map/InteriorMap.h"
+#include "map/InstantTravel.h"
 #include "map/LiveMap.h"
 #include "map/RealtimePipboy.h"
 #include "map/RealtimePipboyPolicy.h"
 #include "map/RealisticMap.h"
 #include "map/TerrainRuntime.h"
 #include "GameIDs.h"
+#include "ui/CountryTiles.h"
 #include "ui/MapClient.h"
 #include "ui/Views.h"
 #include "fusionui/FusionUI.h"
@@ -47,6 +53,7 @@
 #include "fusionui/Paths.h"
 #include "fusionui/Tasks.h"
 #include "fusionui/fo4/MenuRefs.h"
+#include "fusionhud/ViewYaw.h"
 #include "Config.h"
 #include "Paths.h"
 
@@ -55,8 +62,11 @@
 #include <RE/B/BGSRefAlias.h>
 #include <charconv>
 #include <cmath>
+#include <format>
 #include <numbers>
 #include <set>
+#include <span>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -88,6 +98,22 @@ namespace fo76mm {
                     actors.push_back(marker.marketTarget);
             }
             return actors;
+        }
+
+        // The container menu's own test of what it lists, so non-playable skins and hidden items are not loot; it skips caps.
+        bool HasLoot(RE::Actor& actor) {
+            using IsValidItem = bool (*)(const RE::BGSInventoryItem&, std::uint32_t);
+            static REL::Relocation<IsValidItem> isValid{ids::InventoryIsValidItem};
+            auto* inventory = actor.inventoryList;
+            if (!inventory) return false;
+            RE::BSAutoReadLock guard{inventory->rwLock};
+            for (const auto& item : inventory->data) {
+                if (!item.object) continue;
+                std::uint32_t index = 0;
+                for (const auto* stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index)
+                    if (stack->count > 0 && (item.object->GetFormID() == 0xF || isValid(item, index))) return true;
+            }
+            return false;
         }
         // Indexed by FO4 MARKER_TYPE value (RE/M/MARKER_TYPE.h), 0x00..0x5A.
         constexpr const char* kSym[] = {
@@ -263,13 +289,12 @@ namespace fo76mm {
 
         // The stock map also asks nsPipboyMenu::CheckHardcoreFastTravel per marker, which CanFastTravel leaves out:
         // Survival's travel list, which Safe Travels and similar mods fill to allow destinations.
-        std::string SurvivalRefusal(RE::PlayerCharacter* pc, RE::TESObjectREFR& marker) {
+        bool SurvivalAllows(RE::PlayerCharacter* pc, const RE::TESObjectREFR* marker) {
+            if (survivalFastTravel || pc->GetDifficultyLevel() != RE::DifficultyLevel::kTrueSurvival) return true;
             const auto* rule = DefaultObjectForm<RE::TESGlobal>(0x000851);     // HardcoreAllowFastTravelGlobal_DO
             const auto* list = DefaultObjectForm<RE::BGSListForm>(0x000853);   // HardcoreAllowFastTravelList_DO
-            if (survival_travel::AllowsFastTravel(!survivalFastTravel && pc->GetDifficultyLevel() == RE::DifficultyLevel::kTrueSurvival,
-                    rule ? std::optional{rule->GetValue()} : std::nullopt, list && list->ContainsItem(&marker), OnVertibird()))
-                return {};
-            return GameSettingRefusal("sNoFastTravelSurvivalMode");
+            return survival_travel::AllowsFastTravel(true, rule ? std::optional{rule->GetValue()} : std::nullopt,
+                marker && list && list->ContainsItem(marker), OnVertibird());
         }
 
         std::string PipboyGameString(const char* value) {
@@ -521,7 +546,13 @@ namespace fo76mm {
 
         bool ProjectToParentMap(RE::TESWorldSpace* world, RE::TESWorldSpace* root,
                                 double& wx, double& wy) {
-            while (world && world != root) {
+            const bool country = MapRegistry::Get().IsCountry(root);
+            while (world && (country || world != root)) {
+                if (const auto offset = country ? MapRegistry::Get().AtlasOffset(world) : std::nullopt) {
+                    wx += offset->first;
+                    wy += offset->second;
+                    return true;
+                }
                 auto* parent = world->GetParentWorld(RE::TESWorldSpace::PARENT_USE_FLAG::kMap);
                 if (!parent) return false;
                 const auto& offset = world->worldMapOffsetData;
@@ -533,8 +564,25 @@ namespace fo76mm {
             return world == root;
         }
 
+        // The Pip-Boy gives a target's place in the player's own worldspace; the country's map holds many.
+        void PlaceTarget(const RE::TESObjectREFR* ref, RE::TESWorldSpace* root, std::optional<double>& x, std::optional<double>& y) {
+            if (!MapRegistry::Get().IsCountry(root)) return;
+            if (ref && ref->GetWorldSpace()) {
+                double wx = ref->GetPositionX(), wy = ref->GetPositionY();
+                if (ProjectToParentMap(ref->GetWorldSpace(), root, wx, wy)) {
+                    x = wx;
+                    y = wy;
+                    return;
+                }
+            }
+            RE::TESWorldSpace* world = nullptr;
+            RE::NiPoint3 position;
+            if (!x || !y || !MapRegistry::Get().PlayerMapPosition(world, position) || !ProjectToParentMap(world, root, *x, *y)) x.reset();
+        }
+
         // The engine keeps every running quest's targets current; only its map markers are limited to tracked quests.
-        std::unordered_map<std::uint32_t, std::vector<RE::ObjectRefHandle>> InactiveQuestTargets(bool local) {
+        // In the country it also drops those of tracked quests, whose targets no door leads to: `country` brings them all.
+        std::unordered_map<std::uint32_t, std::vector<RE::ObjectRefHandle>> UnmarkedQuestTargets(bool local, bool country) {
             static REL::Relocation<RE::ObjectRefHandle* (*)(const RE::TESQuestTarget::REF_DATA*, RE::ObjectRefHandle*, bool)> getReference{
                 ids::QuestTargetGetReference};
             static REL::Relocation<RE::ObjectRefHandle* (*)(RE::ObjectRefHandle*, const RE::ObjectRefHandle*, const RE::TeleportPath*,
@@ -546,7 +594,7 @@ namespace fo76mm {
             for (const auto& item : player->objectives) {
                 const auto* objective = item.objective;
                 auto* quest = objective ? objective->ownerQuest : nullptr;
-                if (!quest || quest->GetActive() || item.instanceID != quest->currentInstanceID ||
+                if (!quest || (quest->GetActive() && !country) || item.instanceID != quest->currentInstanceID ||
                     item.enstanceState.get() != RE::QUEST_OBJECTIVE_STATE::kDisplayed || !objective->targets) continue;
                 const auto current = player->questTargets.find(quest);
                 if (current == player->questTargets.end() || !current->second) continue;
@@ -558,6 +606,7 @@ namespace fo76mm {
                         RE::ObjectRefHandle reference, marked;
                         getReference(data, &reference, true);
                         getTrackingRef(&marked, &reference, &data->teleportPath, local ? 1 : 0, true);
+                        if (country && !HandleValue(marked)) marked = reference;
                         auto& handles = found[quest->GetFormID()];
                         if (HandleValue(marked) && std::ranges::none_of(handles, [&](auto handle) { return HandleValue(handle) == HandleValue(marked); }))
                             handles.push_back(marked);
@@ -576,6 +625,45 @@ namespace fo76mm {
             RE::ObjectRefHandle marked;
             getTrackingRef(&marked, &player->lastUsedPowerArmor, player->lastUsedPowerArmorMarkerPath, local ? 1 : 0, false);
             return marked.get();
+        }
+
+        // FO4's native custom marker, the one the Pip-Boy map's "Place Custom Marker" sets: it shows on the compass
+        // and is fast-travelable. CommonLib has PlayerCharacter::playerMapMarker (0xBC4) but not its setter.
+        // SetCustomMapMarker(pc, &worldPos, assocCell) reuses or creates the marker ref, links assocCell (the
+        // worldspace persistent cell, null-safe) and fires CustomMarkerUpdate.
+        // OG id 718111 -> 0xEA7220 (1.10.163);
+        // AE id 2233021 -> 0xD63150 (1.11.221).
+        void SetCustomMarker(const RE::NiPoint3& position, RE::TESObjectCELL* cell) {
+            using set_marker_t = void (*)(RE::PlayerCharacter*, const RE::NiPoint3*, RE::TESForm*);
+            static REL::Relocation<set_marker_t> setCustomMapMarker{ REL::ID({ 718111, 2233021 }) };
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) setCustomMapMarker(player, &position, cell);
+        }
+
+        // The country's towns and places the player knows.
+        std::span<const FusionWorld_Label> CountryLabels() {
+            const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+            const FusionWorld_Label* labels = nullptr;
+            const auto count = FUSIONFRAMEWORK_API_HAS(atlas, labels) && atlas->labels ? atlas->labels(&labels) : 0;
+            return {labels, count};
+        }
+
+        // Null for a Fusion World that only has names.
+        const FusionWorld_Api* TravelAtlas() {
+            const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+            return FUSIONFRAMEWORK_API_HAS(atlas, travel) ? atlas : nullptr;
+        }
+
+        std::span<const FusionWorld_Destination> CountryDestinations() {
+            const auto* atlas = TravelAtlas();
+            const FusionWorld_Destination* places = nullptr;
+            const auto count = atlas ? atlas->destinations(&places) : 0;
+            return {places, count};
+        }
+
+        const FusionWorld_Destination* CountryDestination(std::uint64_t key) {
+            const auto places = CountryDestinations();
+            const auto found = std::ranges::find(places, key, &FusionWorld_Destination::key);
+            return found == places.end() ? nullptr : &*found;
         }
 
         // Where the frame's outdoor marker stood last: its handle stops resolving once it unloads.
@@ -611,6 +699,13 @@ namespace fo76mm {
 
         bool ProjectFromParentMap(RE::TESWorldSpace* world, RE::TESWorldSpace* root,
                                   double& wx, double& wy) {
+            if (MapRegistry::Get().IsCountry(root)) {
+                const auto offset = MapRegistry::Get().AtlasOffset(world);
+                if (!offset) return false;
+                wx -= offset->first;
+                wy -= offset->second;
+                return true;
+            }
             std::vector<RE::TESWorldSpace*> children;
             while (world && world != root) {
                 children.push_back(world);
@@ -916,7 +1011,7 @@ namespace fo76mm {
 
             const auto path = UiSettingsPath();
             if (!ui_settings::Update(path, store)) {
-                spdlog::warn("failed to persist UI setting {} to {}", name, path.string());
+                spdlog::warn("failed to persist UI setting {} to {}", name, cfg::Utf8(path));
                 return false;
             }
             return true;
@@ -927,17 +1022,17 @@ namespace fo76mm {
                 const auto json = nlohmann::json::parse(payload ? payload : "");
                 if (json.contains("viewWorld")) {
                     if (!map_view::Save(UiSettingsPath(), json.at("viewWorld").get<std::string>(), json.at("view")))
-                        spdlog::warn("invalid map view or failed to persist it to {}", UiSettingsPath().string());
+                        spdlog::warn("invalid map view or failed to persist it to {}", cfg::Utf8(UiSettingsPath()));
                     return;
                 }
                 if (json.contains("favoriteWorld")) {
                     if (!WriteFavoriteSettings(json))
-                        spdlog::warn("failed to persist favorites to {}", UiSettingsPath().string());
+                        spdlog::warn("failed to persist favorites to {}", cfg::Utf8(UiSettingsPath()));
                     return;
                 }
                 if (json.contains("markerWorld")) {
                     if (!WriteMarkerStyleSettings(json))
-                        spdlog::warn("failed to persist marker style to {}", UiSettingsPath().string());
+                        spdlog::warn("failed to persist marker style to {}", cfg::Utf8(UiSettingsPath()));
                     else if (!MapBridge::Get().IsOpen()) MapBridge::Get().UpdateHudMap(true);
                     return;
                 }
@@ -949,7 +1044,7 @@ namespace fo76mm {
                     if (json.contains(name)) WriteUiSetting(name, json.at(name));
                 }
                 if (json.contains("layers") && !map_view::SaveLayers(UiSettingsPath(), json.at("layers")))
-                    spdlog::warn("invalid map layers or failed to persist them to {}", UiSettingsPath().string());
+                    spdlog::warn("invalid map layers or failed to persist them to {}", cfg::Utf8(UiSettingsPath()));
             } catch (const std::exception& e) {
                 spdlog::warn("invalid UI settings payload: {}", e.what());
             }
@@ -987,7 +1082,7 @@ namespace fo76mm {
         void MarkerHoverThunk(const char*) { RE::UIUtils::PlayPipboySound("UIPipBoyMapRollover"); }
         void SettingsThunk(const char* a)  { PersistUiSettings(a); }
         void TravelThunk(const char* a) {
-            std::uint32_t id = 0;
+            std::uint64_t id = 0;
             std::uint32_t request = 0, quote = 0;
             bool ftAll = false, interior = false, previewOnly = false;
             std::string world;
@@ -996,9 +1091,9 @@ namespace fo76mm {
                 if (j.contains("id")) {
                     // object_id arrives as a hex string ("B1051"); accept numeric too.
                     if (j["id"].is_string())
-                        id = static_cast<std::uint32_t>(std::stoul(j["id"].get<std::string>(), nullptr, 16));
+                        id = std::stoull(j["id"].get<std::string>(), nullptr, 16);
                     else
-                        id = j["id"].get<std::uint32_t>();
+                        id = j["id"].get<std::uint64_t>();
                 }
                 ftAll = j.value("ftAll", false) && DebugTogglesEnabled();
                 interior = j.value("interior", false);
@@ -1015,7 +1110,8 @@ namespace fo76mm {
                 const auto data = nlohmann::json::parse(value ? value : "");
                 const auto direction = data.at("direction").get<int>();
                 const auto world = data.at("world").get<std::string>();
-                fusionui::QueueGameTask([direction, world] { MapBridge::Get().CycleWorld(direction, world); });
+                const auto target = data.value("target", std::string{});
+                fusionui::QueueGameTask([direction, world, target] { MapBridge::Get().CycleWorld(direction, world, target); });
             } catch (...) {}
         }
         void CenterPlayerThunk(const char*) {
@@ -1094,9 +1190,14 @@ namespace fo76mm {
     }
 
     bool MapBridge::ResolveTransform(const MapPack* w) {
-        if (!w || w->mapW <= 0.0 || w->mapH <= 0.0) return false;
+        if (!w || (!MapRegistry::Get().IsCountry(w) && (w->mapW <= 0.0 || w->mapH <= 0.0))) return false;
         surveyActive_ = (w->calMode == MapPack::CalMode::Survey);
         affine_ = {};
+        if (MapRegistry::Get().IsCountry(w)) {
+            const auto before = std::tuple(w->affine.worldLeft, w->affine.worldTop, w->mapW, w->mapH);
+            MapRegistry::Get().FrameCountry();
+            if (before != std::tuple(w->affine.worldLeft, w->affine.worldTop, w->mapW, w->mapH)) trailWorld_ = fogWorld_ = nullptr;
+        }
         if (w->calMode == MapPack::CalMode::Frame) {
             affine_ = w->affine;
         } else if (w->calMode == MapPack::CalMode::Mnam) {
@@ -1126,7 +1227,7 @@ namespace fo76mm {
         // Follows the shared FusionUI scale like every other Fusion window; the map text scale option multiplies it.
         fusionui::Register(ui::MapClient::Get(), {"FusionMap", true, true, false, true});
         fusionui::Register(ui::MapClient::Settings(), {.name = "FusionMapSettings", .pausesGame = true,
-            .settings = true, .settingsLabel = "Fusion Map", .settingsIcon = "\xEF\x89\xB9", .settingsCategory = "Fusion",
+            .settings = true, .settingsLabel = "Map", .settingsIcon = "\xEF\x89\xB9", .settingsCategory = "Fusion",
             .settingsReset = [] { ui::RequestSettingsReset(); }});
         fusionui::SetSettingsIndex(ui::MapClient::Settings(), ui::SettingsIndex());
         fusionui::Register(ui::MapClient::Minimap(), {.name = "FusionMapMinimap", .modal = false,
@@ -1253,6 +1354,10 @@ namespace fo76mm {
                 renderExterior ? (glance ? settings.preferences->glanceRange : settings.preferences->minimapRange) : 0,
                 glance ? settings.preferences->glanceRealistic : settings.preferences->minimapRealistic);
             hud.world_ = world;
+            const auto window = MapRegistry::Get().IsCountry(world) ? MapRegistry::Get().AtlasOffset(cell->worldSpace) : std::nullopt;
+            const std::array frame{hud.affine_.worldLeft, hud.affine_.worldTop, world->mapW, world->mapH,
+                                   window ? window->first : 0, window ? window->second : 0};
+            changed |= std::exchange(hud.hudFrame_, frame) != frame;
             if (changed) { hud.PushWorld(*world); hud.PushPins(); }
         }
         if (changed) {
@@ -1498,7 +1603,8 @@ namespace fo76mm {
 
     RE::TESWorldSpace* MapBridge::LiveWorld(const std::string& pack) const {
         // Map mode culls the loaded cells and the player, so the world must not run under it.
-        if (!open_ || !pausesGame_ || interiorView_ || !world_ || world_->id != pack || nukeTargetState_ == 1) return nullptr;
+        if (!open_ || !pausesGame_ || interiorView_ || !world_ || world_->id != pack || nukeTargetState_ == 1 ||
+            MapRegistry::Get().IsCountry(world_)) return nullptr;
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
         auto* ui = RE::UI::GetSingleton();
@@ -1538,15 +1644,20 @@ namespace fo76mm {
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* cell = player ? player->GetParentCell() : nullptr;
         if (!std::isfinite(radius) || radius <= 0.0F || nukeTargetState_ == 1 ||
-            !cell || !cell->worldSpace || !MapRegistry::Get().Current()) return false;
+            !cell || !MapRegistry::Get().Current()) return false;
         EndDestinationPick({}, false);
-        nukeTargetWorld_ = cell->worldSpace->GetFormID();
+        // A missile silo is an interior: the map of the world outside it is offered.
+        nukeTargetWorld_ = cell->worldSpace ? cell->worldSpace->GetFormID() : 0;
         nukeTargetRadius_ = radius;
         nukeTargetState_ = 1;
         if (!open_) Open();
         else {
             if (world_ != MapRegistry::Get().Current()) ShowWorld(MapRegistry::Get().Current());
             PushNukeTargeting();
+        }
+        if (interiorView_) {
+            interiorView_ = false;
+            Emit("setInteriorView", "false");
         }
         if (!open_) nukeTargetState_ = 3;
         return open_;
@@ -1649,6 +1760,8 @@ namespace fo76mm {
         if (!open_ || world_ != pack) return false;
         interiorView_ = false;
         Emit("setInteriorView", "false");
+        // The saved view may be at the other end of the map, with the choices off screen.
+        Emit("centerPlayer", "");
 
         // Every valid choice is listed; only on-image ones get a marker.
         auto shown = nlohmann::json::array();
@@ -1777,10 +1890,16 @@ namespace fo76mm {
         PxToWorld(px, py, destination.x, destination.y);
         if (!std::isfinite(destination.x) || !std::isfinite(destination.y)) return;
         const auto marker = payload.value("marker", std::string{});
-        std::uint32_t objid = 0;
+        std::uint64_t id = 0;
         RE::TESWorldSpace* markerWorld = nullptr;
-        if (!marker.empty() && std::from_chars(marker.data(), marker.data() + marker.size(), objid, 16).ec == std::errc{}) {
-            if (auto* ref = FindMapMarker(*world_, objid, markerWorld)) {
+        if (!marker.empty() && std::from_chars(marker.data(), marker.data() + marker.size(), id, 16).ec == std::errc{}) {
+            if (MapRegistry::Get().IsCountry(world_)) {
+                if (const auto* place = CountryDestination(id)) {
+                    destination.x = place->x * country::kCell;
+                    destination.y = place->y * country::kCell;
+                    destination.name = place->name;
+                }
+            } else if (auto* ref = FindMapMarker(*world_, static_cast<std::uint32_t>(id), markerWorld)) {
                 double x = ref->GetPositionX(), y = ref->GetPositionY();
                 if (ProjectToParentMap(markerWorld, root, x, y)) {
                     destination.x = x;
@@ -1798,14 +1917,14 @@ namespace fo76mm {
         Close();
     }
 
-    void MapBridge::Travel(std::uint32_t objid, bool ftAll, const std::string& expectedWorld, bool interior,
+    void MapBridge::Travel(std::uint64_t id, bool ftAll, const std::string& expectedWorld, bool interior,
         std::uint32_t request, std::uint32_t quote, bool previewOnly) {
         if (!Active() || !world_ || world_->id != expectedWorld || nukeTargetState_ == 1) return;
         const auto* requestedWorld = world_;
         const bool nativeFO4 = world_ && world_->nativeDiscovery;
         const bool debugBypass = ftAll && DebugTogglesEnabled();
         // QueueFastTravel mutates heavy game state, so it runs on the game thread.
-        fusionui::QueueGameTask([objid, debugBypass, nativeFO4, requestedWorld, interior, request, quote, previewOnly, session = travelSession_] {
+        fusionui::QueueGameTask([id, debugBypass, nativeFO4, requestedWorld, interior, request, quote, previewOnly, session = travelSession_] {
             auto& bridge = MapBridge::Get();
             if (!bridge.Active() || bridge.world_ != requestedWorld || bridge.nukeTargetState_ == 1 || bridge.travelSession_ != session) return;
             const auto reject = [&](const std::string& message) {
@@ -1833,7 +1952,85 @@ namespace fo76mm {
             RE::TESWorldSpace* targetWorld = nullptr;
             auto* mapRoot = MapRegistry::Get().WorldForPack(requestedWorld);
             if (!mapRoot) { reject(i18n::Text("This region is unavailable.")); return; }
-            auto* target = FindMapMarker(*requestedWorld, objid, targetWorld);
+
+            struct Way { double length; bool sameRegion; };
+            const auto wayTo = [&](double targetX, double targetY) -> std::optional<Way> {
+                RE::TESWorldSpace* playerWorld = nullptr;
+                RE::NiPoint3 position;
+                if (!MapRegistry::Get().PlayerMapPosition(playerWorld, position)) return std::nullopt;
+                double x = position.x, y = position.y;
+                const bool sameRegion = ProjectToParentMap(playerWorld, mapRoot, x, y);
+                return Way{std::hypot(x - targetX, y - targetY), sameRegion};
+            };
+            // Empty when the player has to answer first, or only asked.
+            const auto price = [&](double targetX, double targetY, std::uint64_t destination, const std::string& name) -> std::optional<int> {
+                const auto way = wayTo(targetX, targetY);
+                if (!way) {
+                    reject(i18n::Text("Your travel distance could not be determined.")); return std::nullopt;
+                }
+                const bool discounted = travel_payment::HasTravelAgent(*pc);
+                const int cost = travel_cost::Price(way->length, !way->sameRegion, discounted, bridge.travelCostMultiplier_);
+                if (previewOnly) {
+                    const nlohmann::json response{{"request", request}, {"world", requestedWorld->id}, {"cost", cost}};
+                    bridge.Emit("setTravelPreview", response.dump().c_str());
+                    return std::nullopt;
+                }
+                const auto caps = std::max<std::int64_t>(0, pc->GetGoldAmount());
+                if (bridge.travelConfirmation_.Consume(quote, destination, cost) && caps >= cost) return cost;
+                const auto token = bridge.travelConfirmation_.Offer(destination, cost);
+                const nlohmann::json response{{"request", request}, {"world", requestedWorld->id},
+                    {"quote", token}, {"cost", cost}, {"caps", caps}, {"discount", discounted ? 30 : 0},
+                    {"differentRegion", !way->sameRegion}, {"name", name}};
+                bridge.Emit("setTravelQuote", response.dump().c_str());
+                return std::nullopt;
+            };
+            const auto depart = [&](RE::TESObjectREFR& destination, int cost, bool anywhere) {
+                if (bridge.pipboy_ && cost == 0) {
+                    // The Pip-Boy map's own FastTravel: PipboyManager queues the trip once the Pip-Boy has closed.
+                    RE::PipboyManager::GetSingleton()->fastTravelLocation = destination.GetHandle();
+                    bridge.LeaveMap();
+                    return;
+                }
+                const bool fromPipboy = bridge.pipboy_;
+                bridge.LeaveMap();   // unfocus/unpause before the engine queues travel
+
+                if (!travel_payment::Queue(*pc, destination, cost, anywhere)) {
+                    if (fromPipboy) {
+                        RE::SendHUDMessage::ShowHUDMessage(i18n::Text("Travel could not start. No caps were spent.").c_str(), nullptr, false, true);
+                        return;
+                    }
+                    bridge.Open();
+                    bridge.Emit("setMapNotice", i18n::Text("Travel could not start. No caps were spent."));
+                }
+            };
+
+            if (MapRegistry::Get().IsCountry(requestedWorld)) {
+                const auto* atlas = TravelAtlas();
+                const auto* place = CountryDestination(id);
+                if (!place) { reject(i18n::Text("This destination is unavailable.")); return; }
+                if (!debugBypass) {
+                    if (!place->discovered) { reject(i18n::Text("Discover this location before fast traveling.")); return; }
+                    if (!previewOnly && OnVertibird()) { reject(GameSettingRefusal("sNoFastTravelVertibirdExterior")); return; }
+                    if (!previewOnly && !SurvivalAllows(pc, nullptr)) { reject(GameSettingRefusal("sNoFastTravelSurvivalMode")); return; }
+                }
+                const double x = place->x * country::kCell, y = place->y * country::kCell;
+                const auto cost = paid ? price(x, y, id, place->name) : 0;
+                if (!cost) return;
+                if (auto* marker = RE::TESForm::GetFormByID<RE::TESObjectREFR>(atlas->destinationMarker(id))) {
+                    spdlog::info("Travel: {} -> QueueFastTravel {:08X}", place->name, marker->GetFormID());
+                    depart(*marker, *cost, true);
+                    return;
+                }
+                const auto way = wayTo(x, y);
+                const auto minutes = way ? travel_time::Estimator{}.Minutes(way->length) : std::nullopt;
+                spdlog::info("Travel: {} without the game's fast travel, {:.0f} min", place->name, minutes.value_or(0));
+                bridge.LeaveMap();
+                if (atlas->travel(id, static_cast<float>(minutes.value_or(0)))) travel_payment::Charge(*pc, *cost);
+                else RE::SendHUDMessage::ShowHUDMessage(i18n::Text("Travel could not start. No caps were spent.").c_str(), nullptr, false, true);
+                return;
+            }
+
+            auto* target = FindMapMarker(*requestedWorld, static_cast<std::uint32_t>(id), targetWorld);
             if (!target) { reject(i18n::Text("This destination is unavailable.")); return; }
             auto* md = target->GetMapMarkerData();
             if (target->IsDisabled()) {
@@ -1883,63 +2080,27 @@ namespace fo76mm {
                     return;
                 }
                 // The list holds map markers, so check the marker even for an interior arrival point.
-                if (const auto refusal = SurvivalRefusal(pc, *target); !refusal.empty()) {
+                if (!SurvivalAllows(pc, target)) {
                     spdlog::info("Travel: {:08X} not on Survival's travel list; refused", target->GetFormID());
-                    reject(refusal);
+                    reject(GameSettingRefusal("sNoFastTravelSurvivalMode"));
                     return;
                 }
             }
 
             int cost = 0;
             if (paid) {
-                RE::TESWorldSpace* playerWorld = nullptr;
-                RE::NiPoint3 position;
-                if (!MapRegistry::Get().PlayerMapPosition(playerWorld, position)) {
-                    reject(i18n::Text("Your travel distance could not be determined.")); return;
-                }
-                double x = position.x, y = position.y;
-                const bool sameRegion = ProjectToParentMap(playerWorld, mapRoot, x, y);
                 double targetX = target->GetPositionX(), targetY = target->GetPositionY();
                 // Unloaded persistent markers may have no attached parent cell.
                 if (!ProjectToParentMap(targetWorld, mapRoot, targetX, targetY)) {
                     reject(i18n::Text("This destination could not be located.")); return;
                 }
-                const bool discounted = travel_payment::HasTravelAgent(*pc);
-                cost = travel_cost::Price(std::hypot(x - targetX, y - targetY), !sameRegion, discounted);
-                if (previewOnly) {
-                    const nlohmann::json response{{"request", request}, {"world", requestedWorld->id}, {"cost", cost}};
-                    bridge.Emit("setTravelPreview", response.dump().c_str());
-                    return;
-                }
-                const auto caps = std::max<std::int64_t>(0, pc->GetGoldAmount());
-                if (!bridge.travelConfirmation_.Consume(quote, destination->GetFormID(), cost) || caps < cost) {
-                    const auto token = bridge.travelConfirmation_.Offer(destination->GetFormID(), cost);
-                    const nlohmann::json response{{"request", request}, {"world", requestedWorld->id},
-                        {"quote", token}, {"cost", cost}, {"caps", caps}, {"discount", discounted ? 30 : 0},
-                        {"differentRegion", !sameRegion}, {"name", text::GameToUtf8(md->GetFullName())}};
-                    bridge.Emit("setTravelQuote", response.dump().c_str());
-                    return;
-                }
+                const auto asked = price(targetX, targetY, destination->GetFormID(), text::GameToUtf8(md->GetFullName()));
+                if (!asked) return;
+                cost = *asked;
             }
             spdlog::info("Travel: {:08X} -> QueueFastTravel {:08X} (native={}, ftAll={}, interior={})",
                          target->GetFormID(), destination->GetFormID(), nativeFO4, debugBypass, interior);
-            if (bridge.pipboy_ && cost == 0) {
-                // The Pip-Boy map's own FastTravel: PipboyManager queues the trip once the Pip-Boy has closed.
-                RE::PipboyManager::GetSingleton()->fastTravelLocation = destination->GetHandle();
-                bridge.LeaveMap();
-                return;
-            }
-            const bool fromPipboy = bridge.pipboy_;
-            bridge.LeaveMap();   // unfocus/unpause before the engine queues travel
-
-            if (!travel_payment::Queue(*pc, *destination, cost)) {
-                if (fromPipboy) {
-                    RE::SendHUDMessage::ShowHUDMessage(i18n::Text("Travel could not start. No caps were spent.").c_str(), nullptr, false, true);
-                    return;
-                }
-                bridge.Open();
-                bridge.Emit("setMapNotice", i18n::Text("Travel could not start. No caps were spent."));
-            }
+            depart(*destination, cost, false);
         });
     }
 
@@ -1968,10 +2129,15 @@ namespace fo76mm {
         return true;
     }
 
-    void MapBridge::CycleWorld(int direction, const std::string& expectedWorld) {
-        if (!Active() || !world_ || world_->id != expectedWorld ||
-            (direction != -1 && direction != 1)) return;
+    void MapBridge::CycleWorld(int direction, const std::string& expectedWorld, const std::string& target) {
+        if (!Active() || !world_ || world_->id != expectedWorld) return;
         const auto maps = MapRegistry::Get().AvailableMaps();
+        if (!target.empty()) {
+            for (const auto* pack : maps)
+                if (pack->id == target && pack != world_) { ShowWorld(pack); return; }
+            return;
+        }
+        if (direction != -1 && direction != 1) return;
         const auto found = std::find(maps.begin(), maps.end(), world_);
         if (found == maps.end() || maps.size() < 2) return;
         const auto count = static_cast<int>(maps.size());
@@ -2088,7 +2254,7 @@ namespace fo76mm {
         if (w) {
             PushMapPrefetch(*w);
             // The same bounds PushWorld gives the map: a pack calibrated from its WRLD has no affine of its own.
-            if (ResolveTransform(w)) {
+            if (!MapRegistry::Get().IsCountry(w) && ResolveTransform(w)) {
                 topo::Bounds bounds;
                 PxToWorld(0, 0, bounds.left, bounds.top);
                 PxToWorld(w->mapW, w->mapH, bounds.right, bounds.bottom);
@@ -2147,7 +2313,8 @@ namespace fo76mm {
                     [&](auto* keyword) { return location->HasKeyword(keyword); })) workshopMarkers.insert(marker->GetFormID());
             }
         }
-        const auto mapWorlds = w.nativeDiscovery ? MapWorldspaces(mapRoot) :
+        // The markers in the country's own worldspaces only stand for the part the player is in, and Fusion World names them all.
+        const auto mapWorlds = MapRegistry::Get().IsCountry(&w) ? std::vector<RE::TESWorldSpace*>{} : w.nativeDiscovery ? MapWorldspaces(mapRoot) :
             std::vector<RE::TESWorldSpace*>{mapRoot};
         for (auto* markerWorld : mapWorlds) {
             auto* cell = markerWorld->persistentCell;
@@ -2212,7 +2379,8 @@ namespace fo76mm {
                     entry["enemy_level"] = *level;
                 if (havePlayerPosition) entry["distance"] = std::hypot(playerWorldX - worldX, playerWorldY - worldY);
                 if (travelTime)
-                    if (const auto minutes = travelTime->Minutes(*ref, markerWorld)) entry["travel_min"] = *minutes;
+                    if (const auto minutes = travelTime->Minutes(*ref, markerWorld); minutes && SurvivalAllows(RE::PlayerCharacter::GetSingleton(), ref))
+                        entry["travel_min"] = *minutes;
                 markerIndex.emplace(ref->GetFormID(), arr.size());
                 if (view::ClassifyLocation(view::Marker{.sym = sym}) == "towns") townIconMarkers.emplace_back(arr.size(), ref->GetFormID(), nm);
                 arr.push_back(std::move(entry));
@@ -2243,6 +2411,35 @@ namespace fo76mm {
             towns.insert(location);
         }
 
+        if (MapRegistry::Get().IsCountry(&w)) {
+            for (const auto& place : CountryDestinations()) {
+                const double x = place.x * country::kCell, y = place.y * country::kCell;
+                double px = 0, py = 0;
+                WorldToPx(x, y, px, py);
+                if (!map_overlay::InBounds(px, py, w.mapW, w.mapH)) continue;
+                // Longer than the id of a reference, so nothing takes it for one.
+                nlohmann::json entry{{"name", place.name}, {"sym", TypeToSym(place.marker)}, {"px", px}, {"py", py},
+                    {"id", std::format("{:016X}", place.key)}, {"st", place.discovered ? 2 : 1}, {"ft", place.discovered}};
+                if (havePlayerPosition) {
+                    const double distance = std::hypot(playerWorldX - x, playerWorldY - y);
+                    entry["distance"] = distance;
+                    if (travelTime && place.discovered && SurvivalAllows(RE::PlayerCharacter::GetSingleton(), nullptr))
+                        if (const auto minutes = travelTime->Minutes(distance)) entry["travel_min"] = *minutes;
+                }
+                arr.push_back(std::move(entry));
+            }
+            for (const auto& label : TravelAtlas() ? std::span<const FusionWorld_Label>{} : CountryLabels()) {
+                if (label.kind != FusionWorld_Place) continue;
+                double px = 0, py = 0;
+                WorldToPx(label.x * country::kCell, label.y * country::kCell, px, py);
+                if (!map_overlay::InBounds(px, py, w.mapW, w.mapH)) continue;
+                // Not a hex id, which would name a reference, nor a "~" one, which only lasts until the first live update.
+                arr.push_back({{"name", label.name}, {"sym", "fo4_Landmark"}, {"px", px}, {"py", py},
+                    {"id", std::format("place:{}:{}", std::lround(label.x * country::kCell), std::lround(label.y * country::kCell))},
+                    {"st", 2}, {"ft", false}});
+            }
+        }
+
         int questTotal = 0, questIncluded = 0;
         if (pipboy && world_ == MapRegistry::Get().Current()) {
             std::uint32_t questOrdinal = 0;
@@ -2258,6 +2455,7 @@ namespace fo76mm {
                 RE::TESObjectREFR* ref = refPtr.get();
                 auto worldX = PipboyMemberNumber(markerObject, "X");
                 auto worldY = PipboyMemberNumber(markerObject, "Y");
+                PlaceTarget(ref, mapRoot, worldX, worldY);
                 if (!worldX || !worldY || !std::isfinite(*worldX) || !std::isfinite(*worldY)) return false;
 
                 double px = 0.0, py = 0.0;
@@ -2333,7 +2531,8 @@ namespace fo76mm {
         auto* vm = Internal::VirtualMachine::GetSingleton();
         auto* root = MapRegistry::Get().WorldForPack(world_);
         auto* parent = data ? data->LookupForm<RE::TESQuest>(0x02058E, "Fallout4.esm") : nullptr;
-        if (!vm || !root || !parent) return entries;
+        // Settlements stay on their own worlds' maps.
+        if (!vm || !root || !parent || MapRegistry::Get().IsCountry(root)) return entries;
         std::set<std::uint32_t> attacked;
         std::uint32_t aliasType = 0;
         if (vm->GetTypeIDForScriptObject("ReferenceAlias", aliasType)) {
@@ -2405,6 +2604,7 @@ namespace fo76mm {
             }
             const auto* owned = workshop->GetProperty("OwnedByPlayer");
             if (owned && owned->is<bool>()) entry["owned"] = get<bool>(*owned);
+            if (location) entry["location"] = location->GetFormID();
             auto stats = nlohmann::json::object();
             const std::pair<const char*, std::uint32_t> values[] = {
                 {"population", 0x12723E}, {"happiness", 0x129157}, {"food", 0x331},
@@ -2422,7 +2622,7 @@ namespace fo76mm {
     }
 
     // The Pip-Boy data has no supply lines; the menu builds them from the caravan links, so read those.
-    nlohmann::json MapBridge::EnumerateSupplyLines() {
+    nlohmann::json MapBridge::EnumerateSupplyLines(const nlohmann::json& workshops) {
         nlohmann::json result{
             {"lines", nlohmann::json::array()},
             {"points", nlohmann::json::array()},
@@ -2430,13 +2630,16 @@ namespace fo76mm {
         auto* root = MapRegistry::Get().WorldForPack(world_);
         auto* data = RE::TESDataHandler::GetSingleton();
         auto* caravan = data ? data->LookupForm<RE::BGSKeyword>(0x061C0C, "Fallout4.esm") : nullptr;  // WorkshopCaravanKeyword
-        if (!root || !caravan) return result;
+        if (!root || !caravan || MapRegistry::Get().IsCountry(root)) return result;
         static REL::Relocation<bool (*)(RE::BGSKeyword&, RE::BSTArray<RE::BSTTuple<std::uint32_t, std::uint32_t>>&)> linkedLocations{
             ids::LocationGetLinkedLocations};
         RE::BSTArray<RE::BSTTuple<std::uint32_t, std::uint32_t>> links;
         linkedLocations(*caravan, links);
 
         const auto pointAt = [&](std::uint32_t locationId) -> std::optional<std::pair<double, double>> {
+            // A location's own marker can sit at another settlement: Outpost Zimonja's is Abernathy Farm's.
+            for (const auto& workshop : workshops)
+                if (workshop.value("location", 0u) == locationId) return std::pair{workshop["px"].get<double>(), workshop["py"].get<double>()};
             auto* location = RE::TESForm::GetFormByID<RE::BGSLocation>(locationId);
             const auto marker = location ? location->worldLocMarker.get() : nullptr;
             if (!marker) return std::nullopt;
@@ -2470,7 +2673,7 @@ namespace fo76mm {
 
     void MapBridge::PushMapPrefetch(const MapPack& w) {
         const nlohmann::json j{{"id", w.id}, {"image", w.imageRel}};
-        Emit("prefetchWorld", j.dump().c_str());
+        Emit("prefetchWorld", j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
     }
 
     void MapBridge::PushWorld(const MapPack& w) {
@@ -2514,12 +2717,57 @@ namespace fo76mm {
             j["region_labels"].push_back({{"name", label.name}, {"px", label.px}, {"py", label.py}});
         j["workshops"] = EnumerateWorkshops();
         j["favorites"] = LoadFavoriteSettings(w);
-        j["supply_lines"] = EnumerateSupplyLines();
+        j["supply_lines"] = EnumerateSupplyLines(j["workshops"]);
         j["has_baked"] = w.hasBakedMarkers;
         j["player_world"] = world_ == MapRegistry::Get().Current();
         j["available_maps"] = nlohmann::json::array();
-        for (const auto* pack : MapRegistry::Get().AvailableMaps())
-            j["available_maps"].push_back({{"id", pack->id}, {"title", pack->title}});
+        const auto connected = MapRegistry::Get().Regions();
+        const auto count = connected.size();
+        for (const auto* pack : MapRegistry::Get().AvailableMaps()) {
+            auto& entry = j["available_maps"].emplace_back(nlohmann::json{{"id", pack->id}, {"title", pack->title}});
+            if (MapRegistry::Get().IsCountry(pack)) {
+                const auto* atlas = fusionframework::api::Find<FusionWorld_Api>(kFusionWorldApi);
+                ui::CountryTiles::Get().SetSource(atlas->drawMap);
+                entry["image"] = pack->imageRel;
+                j["towns"] = nlohmann::json::array();
+                for (const auto& label : CountryLabels())
+                    if (label.kind != FusionWorld_Place)
+                        j["towns"].push_back({{"name", label.name}, {"x", label.x}, {"y", -label.y}, {"size", label.kind - FusionWorld_Hamlet}});
+                continue;
+            }
+            auto* root = count ? MapRegistry::Get().WorldForPack(pack) : nullptr;
+            if (!root) continue;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto& r = connected[i];
+                if (root->GetFormID() != r.world) continue;
+                MapBridge projection;
+                projection.world_ = pack;
+                if (!projection.ResolveTransform(pack)) break;
+                if (const auto land = RenderSource(LandWorld(root))) {
+                    entry.update({{"terrain_world", pack->worldspace}, {"terrain_plugin", land->first}, {"terrain_object", land->second},
+                                  {"west", r.west * 4096.}, {"north", r.north * 4096.},
+                                  {"east", r.east * 4096.}, {"south", r.south * 4096.}});
+                }
+                double x0, y0, x1, y1;
+                projection.WorldToPx(r.west * 4096., r.north * 4096., x0, y0);
+                projection.WorldToPx(r.east * 4096., r.south * 4096., x1, y1);
+                entry.update({{"image", pack->imageRel}, {"left", r.x + r.west}, {"right", r.x + r.east},
+                              {"top", -r.y - r.north}, {"bottom", -r.y - r.south},
+                              {"u0", x0 / pack->mapW}, {"v0", y0 / pack->mapH},
+                              {"u1", x1 / pack->mapW}, {"v1", y1 / pack->mapH}});
+                break;
+            }
+        }
+        if (MapRegistry::Get().IsCountry(&w)) {
+            for (const auto& map : j["available_maps"]) {
+                if (!map.contains("left")) continue;
+                double px = 0, py = 0;
+                WorldToPx((map["left"].get<double>() + map["right"].get<double>()) / 2 * country::kCell,
+                          -(map["top"].get<double>() + map["bottom"].get<double>()) / 2 * country::kCell, px, py);
+                j["region_labels"].push_back({{"name", map["title"]}, {"px", px}, {"py", py}});
+            }
+            if (hud_) j["local_x"] = hudFrame_[4], j["local_y"] = hudFrame_[5];
+        }
         // Replace: a stray non-UTF-8 byte in a marker name must not throw.
         const std::string s = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         Emit("setWorld", s.c_str());
@@ -2612,7 +2860,8 @@ namespace fo76mm {
             }
         }
         // Full screen indoors, the HUD bridge is the map.
-        const auto inactive = playerMap && (!hud_ || open_) ? InactiveQuestTargets(interiorCell_ != 0) : decltype(InactiveQuestTargets(false)){};
+        const auto unmarked = playerMap && (!hud_ || open_) ? UnmarkedQuestTargets(interiorCell_ != 0, !interiorCell_ && MapRegistry::Get().IsCountry(root))
+                                                            : decltype(UnmarkedQuestTargets(false, false)){};
         const auto recency = QuestRecency();
         for (auto* quest : data->GetFormArray<RE::TESQuest>()) {
             if (!quest || !(quest->data.flags & 1) || (quest->data.flags & 0x42)) continue;
@@ -2674,7 +2923,7 @@ namespace fo76mm {
                     double worldX = targetRef->GetPositionX(), worldY = targetRef->GetPositionY();
                     if (!ProjectToParentMap(targetRef->GetWorldSpace(), root, worldX, worldY)) return;
                     x = worldX; y = worldY;
-                }
+                } else PlaceTarget(targetRef.get(), root, x, y);
                 if (!x || !y || !std::isfinite(*x) || !std::isfinite(*y)) return;
                 double px = 0, py = 0;
                 WorldToPx(*x, *y, px, py);
@@ -2698,7 +2947,7 @@ namespace fo76mm {
                 if (event && positioned) break;
                 place(targets[target].first, targets[target].second);
             }
-            if (const auto found = inactive.find(id); !event && found != inactive.end())
+            if (const auto found = unmarked.find(id); !event && !positioned && found != unmarked.end())
                 for (const auto handle : found->second) place(handle, nullptr);
             if (event && !positioned) {
                 RE::ObjectRefHandle anchor;
@@ -2748,7 +2997,7 @@ namespace fo76mm {
                 const auto* cell = ref ? ref->GetParentCell() : nullptr;
                 if (!cell || cell->GetFormID() != interiorCell_) continue;
                 x = ref->GetPositionX(); y = ref->GetPositionY();
-            }
+            } else PlaceTarget(ref.get(), root, x, y);
             if (!x || !y) continue;
             if (placed.contains(handle)) continue;
             double px = 0, py = 0; WorldToPx(*x, *y, px, py);
@@ -2795,7 +3044,11 @@ namespace fo76mm {
         auto* root = MapRegistry::Get().WorldForPack(world_);
         const bool local = hud_ && interiorCell_ != 0;
         if (!world_ || !cell || !cell->IsAttached() ||
-            (!local && (world_ != MapRegistry::Get().Current() || !root || !cell->IsExterior() || !cell->worldSpace))) return markers;
+            (!local && (world_ != MapRegistry::Get().Current() || !root || !cell->IsExterior() || !cell->worldSpace))) {
+            AppendTeam(markers);
+            AppendTravelingVendors(markers);
+            return markers;
+        }
 
         struct Forms {
             RE::ActorValueInfo* b21Rank{};
@@ -2832,19 +3085,23 @@ namespace fo76mm {
         std::erase_if(actorFacts_, [&](const auto& entry) { return now >= entry.second.until; });
         auto handles = CompassActors();
         const auto onCompass = handles.size();
-        // The game's compass has only enemies and teammates, so friendly and neutral people come from the loaded actors.
-        if (const auto* processes = RE::ProcessLists::GetSingleton();
-            processes && (preferences->friendly || preferences->neutral || preferences->vendors)) {
+        // The game's compass has only the enemies and teammates it shows, so everyone else comes from the loaded actors:
+        // friendly and neutral people, corpses, and companions a compass mod or range leaves out.
+        if (const auto* processes = RE::ProcessLists::GetSingleton(); processes &&
+            (preferences->friendly || preferences->neutral || preferences->vendors || preferences->companions || preferences->corpses)) {
             for (const RE::ObjectRefHandle handle : processes->highActorHandles)
                 if (std::find(handles.begin(), handles.begin() + onCompass, handle) == handles.begin() + onCompass) handles.push_back(handle);
         }
         const double range = hud_ ? std::max({preferences->actorRadius, preferences->minimapRange, preferences->glanceRange})
                                   : preferences->actorRadius;
         for (std::size_t i = 0; i < handles.size(); ++i) {
-            const bool compass = i < onCompass;
             const auto reference = handles[i].get();
             auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
-            if (!actor || actor == player || actor->IsDead(false) || actor->IsDisabled() || actor->IsDeleted() || !actor->Get3D()) continue;
+            if (!actor || actor == player || actor->IsDisabled() || actor->IsDeleted() || !actor->Get3D()) continue;
+            const bool dead = actor->IsDead(false);
+            if (dead && !preferences->corpses) continue;
+            // A corpse the compass has not dropped yet still keeps to the nearby range.
+            const bool compass = i < onCompass && !dead;
             auto* actorCell = actor->GetParentCell();
             if (!actorCell || !actorCell->IsAttached() || (local ? actorCell != cell :
                 (!actorCell->IsExterior() || actorCell->worldSpace != cell->worldSpace))) continue;
@@ -2852,21 +3109,22 @@ namespace fo76mm {
             if (!compass && (std::hypot(position.x - player->GetPositionX(), position.y - player->GetPositionY()) > range ||
                 actor->Get3D()->GetAppCulled() || actor->GetActorValue(*RE::ActorValue::GetSingleton()->invisibility) > 0)) continue;
             auto known = actorFacts_.find(actor->GetFormID());
-            if (known == actorFacts_.end()) {
+            // What was learned of an actor alive is dropped when it dies, so a fresh kill shows on the next update.
+            if (known == actorFacts_.end() || known->second.dead != dead) {
                 using Reaction = std::int32_t (*)(RE::Actor*, RE::Actor*);
                 static REL::Relocation<Reaction> reaction{ids::ActorGetFactionFightReaction};
                 // Lives differ by actor, so a crowd first seen on one update is not asked about again on one update.
-                known = actorFacts_.emplace(actor->GetFormID(), ActorFacts{actor->GetHostileToActor(player),
-                    std::ranges::any_of(forms.vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); }),
-                    reaction(actor, player), now + std::chrono::milliseconds(300 + actor->GetFormID() % 4 * 100)}).first;
+                known = actorFacts_.insert_or_assign(actor->GetFormID(), ActorFacts{dead, dead && HasLoot(*actor),
+                    !dead && actor->GetHostileToActor(player),
+                    !dead && std::ranges::any_of(forms.vendorFactions, [actor](auto* faction) { return actor->IsInFaction(faction); }),
+                    dead ? 0 : reaction(actor, player), now + std::chrono::milliseconds(300 + actor->GetFormID() % 4 * 100)}).first;
             }
             const auto& facts = known->second;
             const bool hostile = compass ? actor->GetHostileToActor(player) : facts.hostile;
             const bool companion = forms.companionFaction && actor->IsInFaction(forms.companionFaction);
             // niFlags bit 26 is what IsPlayerTeammate reads on OG and AE.
             const auto relation = nearby_actor::RelationOf(hostile, (actor->niFlags.flags & (1U << 26)) != 0, facts.reaction);
-            // Enemies come from the compass alone: one the game has not detected is never given away.
-            if (!compass && (companion || relation == nearby_actor::Relation::Enemy)) continue;
+            if (!nearby_actor::Listed(compass, dead, facts.loot, relation)) continue;
             double x = position.x, y = position.y, px = 0, py = 0;
             if (!local && !ProjectToParentMap(actorCell->worldSpace, root, x, y)) continue;
             WorldToPx(x, y, px, py);
@@ -2884,11 +3142,12 @@ namespace fo76mm {
             markers.push_back({{"id", "npc" + std::to_string(actor->GetFormID())}, {"kind", "actor"},
                 {"name", name}, {"px", px}, {"py", py}, {"deg", actor->data.angle.z * 180.0 / std::numbers::pi},
                 {"level", std::max(0, int(actor->GetLevel()))},
-                {"stars", stars}, {"dead", false}, {"hostile", hostile}, {"ft", false},
+                {"stars", stars}, {"dead", dead}, {"hostile", hostile}, {"ft", false},
                 {"neutral", relation != nearby_actor::Relation::Friendly}, {"companion", companion}, {"pet", pet}, {"detected", true},
                 {"vendor", facts.vendor}});
             TagFloor(markers.back(), position.z);
-            if (sightOnly) sighted.emplace_back(markers.size() - 1, actor);
+            // The minimap shows corpses whatever the sight filter says, so they take no ray casts.
+            if (sightOnly && !dead) sighted.emplace_back(markers.size() - 1, actor);
         }
         // Longest unchecked first, so everyone in a crowd gets a turn.
         std::ranges::sort(sighted, {}, [&](const auto& entry) { return sight_[entry.second->GetFormID()].second; });
@@ -2901,8 +3160,71 @@ namespace fo76mm {
             }
             markers[index]["seen"] = cached.first;
         }
+        AppendTeam(markers);
+        AppendTravelingVendors(markers);
         std::sort(markers.begin(), markers.end(), [](const auto& a, const auto& b) { return a["id"] < b["id"]; });
         return markers;
+    }
+
+    void MapBridge::AppendTeam(nlohmann::json& markers) {
+        const auto preferences = MapModel::Get().Snapshot().preferences;
+        static const auto* teams = fusionframework::api::Find<B21Teams_Api>(kB21TeamsApi);
+        if (!world_ || !(hud_ ? preferences->teamMinimap : preferences->teamMap) || !FUSIONFRAMEWORK_API_HAS(teams, portrait) ||
+            !teams->enabled()) return;
+        std::array<B21Teams_MapMember, 96> members{};
+        const auto count = std::min<std::size_t>(teams->mapMembers(members.data(), members.size()), members.size());
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        const bool local = hud_ && interiorCell_ != 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& member = members[i];
+            const auto id = "npc" + std::to_string(member.formID);
+            if (const auto listed = std::ranges::find_if(markers, [&](const auto& marker) { return marker.value("id", "") == id; });
+                listed != markers.end()) {
+                (*listed)["team"] = member.formID;
+                (*listed)["teamPlace"] = member.place;
+                (*listed)["companion"] = true;
+                continue;
+            }
+            auto* actor = RE::TESForm::GetFormByID<RE::Actor>(member.formID);
+            if (!actor || actor->IsDisabled() || actor->IsDeleted() || actor->IsDead(false)) continue;
+            auto* cell = actor->GetParentCell();
+            double x = actor->GetPositionX(), y = actor->GetPositionY(), px = 0, py = 0;
+            // shortcut: a member in an interior shows only on that interior's minimap, not at its door on the world map.
+            if (local ? !cell || cell->GetFormID() != interiorCell_ : !root || !ProjectToParentMap(actor->GetWorldSpace(), root, x, y)) continue;
+            WorldToPx(x, y, px, py);
+            if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) continue;
+            auto name = PipboyGameString(actor->GetDisplayFullName());
+            if (name.empty()) continue;
+            markers.push_back({{"id", id}, {"kind", "actor"}, {"name", name}, {"px", px}, {"py", py},
+                {"deg", actor->data.angle.z * 180.0 / std::numbers::pi}, {"level", std::max(0, int(actor->GetLevel()))},
+                {"ft", false}, {"companion", true}, {"detected", true}, {"team", member.formID}, {"teamPlace", member.place}});
+            TagFloor(markers.back(), actor->GetPositionZ());
+        }
+    }
+
+    void MapBridge::AppendTravelingVendors(nlohmann::json& markers) {
+        if (!world_ || hud_ || !MapModel::Get().Snapshot().preferences->travelingVendors) return;
+        auto* root = MapRegistry::Get().WorldForPack(world_);
+        // CarlaREF, CricketREF, DocWeathersREF, LucasMillerREF: their caravan quests keep them persistent, so an
+        // unloaded trader still reports where the caravan has walked.
+        for (const std::uint32_t formID : {0x000DC939U, 0x0012FCD0U, 0x0012FCCCU, 0x00130B7AU}) {
+            const auto id = "npc" + std::to_string(formID);
+            if (std::ranges::any_of(markers, [&](const auto& marker) { return marker.value("id", "") == id; })) continue;
+            auto* actor = RE::TESForm::GetFormByID<RE::Actor>(formID);
+            if (!actor || actor->IsDisabled() || actor->IsDeleted() || actor->IsDead(false)) continue;
+            double x = actor->GetPositionX(), y = actor->GetPositionY(), px = 0, py = 0;
+            // An unloaded trader walking between cells has no parent cell, yet keeps a live Commonwealth position.
+            auto* world = actor->GetParentCell() ? actor->GetWorldSpace() : RE::TESForm::GetFormByID<RE::TESWorldSpace>(0x3C);
+            if (!root || !ProjectToParentMap(world, root, x, y)) continue;
+            WorldToPx(x, y, px, py);
+            if (!map_overlay::InBounds(px, py, world_->mapW, world_->mapH)) continue;
+            auto name = PipboyGameString(actor->GetDisplayFullName());
+            if (name.empty()) continue;
+            markers.push_back({{"id", id}, {"kind", "actor"}, {"name", name}, {"px", px}, {"py", py},
+                {"deg", actor->data.angle.z * 180.0 / std::numbers::pi}, {"level", std::max(0, int(actor->GetLevel()))},
+                {"ft", false}, {"vendor", true}, {"traveling", true}, {"detected", true}});
+            TagFloor(markers.back(), actor->GetPositionZ());
+        }
     }
 
     nlohmann::json MapBridge::AppendObjectiveAreas(nlohmann::json& entries, nlohmann::json& markers) {
@@ -3089,7 +3411,15 @@ namespace fo76mm {
             for (const auto& [worldID, payload] : nukeMapData_) {
                 auto* sourceWorld = RE::TESForm::GetFormByID<RE::TESWorldSpace>(worldID);
                 if (MapRegistry::Get().MapRoot(sourceWorld) != root) continue;
-                const auto data = nlohmann::json::parse(payload);
+                auto data = nlohmann::json::parse(payload);
+                if (const auto offset = MapRegistry::Get().IsCountry(root) ? MapRegistry::Get().AtlasOffset(sourceWorld) : std::nullopt) {
+                    for (auto& zone : data["zones"]) {
+                        zone["x"] = zone["x"].get<double>() + offset->first;
+                        zone["y"] = zone["y"].get<double>() + offset->second;
+                    }
+                    for (auto& polygon : data["exclusions"])
+                        for (auto& point : polygon) point = {point[0].get<double>() + offset->first, point[1].get<double>() + offset->second};
+                }
                 for (const auto& zone : data["zones"]) result["zones"].push_back(zone);
                 for (const auto& polygon : data["exclusions"]) result["exclusions"].push_back(polygon);
             }
@@ -3168,6 +3498,8 @@ namespace fo76mm {
         lastActivities_.clear();
         lastDiscovery_.clear();
         MapRegistry::Get().ForgetMarkers();
+        MapRegistry::Get().ForgetWindows();
+        waypointWorld_ = nullptr;
     }
 
     void MapBridge::SampleTrail() {
@@ -3185,10 +3517,17 @@ namespace fo76mm {
             return;
         }
         auto* source = cell->worldSpace;
+        // The game keeps its marker in one worldspace, and a border crossing (no loading screen) leaves it behind.
+        if (std::exchange(waypointWorld_, source) != source)
+            if (const auto waypoint = Waypoint::Get().Current(); waypoint && waypoint->atlas)
+                if (const auto offset = MapRegistry::Get().AtlasOffset(source))
+                    SetCustomMarker({static_cast<float>(waypoint->x - offset->first), static_cast<float>(waypoint->y - offset->second), waypoint->z},
+                                    source->persistentCell);
         auto* root = MapRegistry::Get().MapRoot(source);
         if (!root) root = source;
         double x = player->GetPositionX(), y = player->GetPositionY();
         if (!ProjectToParentMap(source, root, x, y)) { recorder.Break(); return; }
+        if (MapRegistry::Get().IsCountry(root)) source = root;  // one trail across its windows
         recorder.Observe(root->GetFormID(), source->GetFormID(), static_cast<float>(x), static_cast<float>(y));
     }
 
@@ -3256,7 +3595,7 @@ namespace fo76mm {
         if (!world_) return;
         const enemy_level::Reader reader;
         EnemyLevelsState levels{world_->id, reader.Player(), {}};
-        const auto* root = enemyLevels_ == "map" ? MapRegistry::Get().WorldForPack(world_) : nullptr;
+        const auto* root = enemyLevels_ == "map" && !MapRegistry::Get().IsCountry(world_) ? MapRegistry::Get().WorldForPack(world_) : nullptr;
         if (root) {
             double left = 0, top = 0, right = 0, bottom = 0;
             PxToWorld(0, 0, left, top);
@@ -3338,8 +3677,10 @@ namespace fo76mm {
             if (Active()) PushEnemyLevels();
         }
         paidTravel_ = preferences["paidTravel"];
+        travelCostMultiplier_ = preferences["travelCostMultiplier"];
         travelFromAllInteriors = preferences["travelFromAllInteriors"];
         survivalFastTravel = preferences["survivalFastTravel"];
+        instant_travel::SetEnabled(preferences["instantFastTravel"]);
         opensPipboy_ = preferences["mOpens"] == "pipboy";
         opensStandardPipboy_ = preferences["mOpens"] == "standard";
         glanceHold_ = preferences["glanceHold"];
@@ -3388,10 +3729,12 @@ namespace fo76mm {
             const auto position = player->GetPosition();
             double x = 0, y = 0;
             WorldToPx(position.x, position.y, x, y);
-            model.SetPlayer({x, y, player->data.angle.z * 180.0 / std::numbers::pi, true, player->IsInCombat()});
+            model.SetPlayer({x, y, player->data.angle.z * 180.0 / std::numbers::pi, true, player->IsInCombat(),
+                fusionhud::ViewYaw(*player) * 180.0 / std::numbers::pi});
             return;
         }
-        if (world_ != MapRegistry::Get().Current()) {
+        const bool here = world_ == MapRegistry::Get().Current();
+        if (hud_ && !here) {
             model.SetPlayer({});
             return;
         }
@@ -3404,19 +3747,30 @@ namespace fo76mm {
             return;
         }
         auto* mapRoot = MapRegistry::Get().MapRoot(currentWorld);
-        if (!mapRoot) return;
+        if (!mapRoot) return model.SetPlayer({});
         double worldX = position.x;
         double worldY = position.y;
-        if (!ProjectToParentMap(currentWorld, mapRoot, worldX, worldY)) return;
-        double px = 0.0, py = 0.0;
-        WorldToPx(worldX, worldY, px, py);
-        const double deg = pc->data.angle.z * 180.0 / std::numbers::pi;
+        if (!ProjectToParentMap(currentWorld, mapRoot, worldX, worldY)) return model.SetPlayer({});
+        PlayerState marker{};
+        marker.deg = pc->data.angle.z * 180.0 / std::numbers::pi;
+        marker.view = fusionhud::ViewYaw(*pc) * 180.0 / std::numbers::pi;
+        marker.show = here;
+        marker.combat = pc->IsInCombat();
+        if (here) WorldToPx(worldX, worldY, marker.px, marker.py);
         auto* cell = pc->GetParentCell();
         if (!hud_) {
-            if (cell && cell->IsExterior() && !pc->IsDead(false)) TrailRecorder::Get().RevealFog(mapRoot->GetFormID(), worldX, worldY);
-            PushFog();
+            if (MapRegistry::Get().IsCountry(mapRoot)) marker.PlaceInRegion(0, 0, worldX, worldY);
+            else for (const auto& region : MapRegistry::Get().Regions())
+                if (region.world == mapRoot->GetFormID()) {
+                    marker.PlaceInRegion(region.x, region.y, worldX, worldY);
+                    break;
+                }
+            if (here) {
+                if (cell && cell->IsExterior() && !pc->IsDead(false)) TrailRecorder::Get().RevealFog(mapRoot->GetFormID(), worldX, worldY);
+                PushFog();
+            }
         }
-        model.SetPlayer({px, py, deg, true, pc->IsInCombat()});
+        model.SetPlayer(marker);
     }
 
     void MapBridge::PushAccent() {
@@ -3518,28 +3872,21 @@ namespace fo76mm {
         if (local) {
             const auto* cell = pc->GetParentCell();
             if (!cell || cell->GetFormID() != interiorCell_) return;
-        } else if (!MapRegistry::Get().PlayerMapPosition(playerWorld, position)) return;
+        } else if (!MapRegistry::Get().PlayerMapPosition(playerWorld, position) && !playerWorld) return;
         const float z = position.z;
+        auto* mapRoot = MapRegistry::Get().WorldForPack(world_);
+        const bool country = MapRegistry::Get().IsCountry(world_);
         if (local) Waypoint::Get().Clear();
-        else Waypoint::Get().Set(static_cast<float>(fx), static_cast<float>(fy), z);
+        else {
+            const auto offset = country ? std::optional(std::pair{0.0, 0.0}) : MapRegistry::Get().AtlasOffset(mapRoot);
+            Waypoint::Get().Set({static_cast<float>(fx + (offset ? offset->first : 0)), static_cast<float>(fy + (offset ? offset->second : 0)), z,
+                                 offset.has_value()});
+        }
         spdlog::info("waypoint set: world ({:.1f},{:.1f},{:.1f}) [px {:.0f},{:.0f}]", fx, fy, z, px, py);
 
-        // FO4's native custom marker, the one the Pip-Boy map's "Place Custom Marker" sets: it shows on the compass
-        // and is fast-travelable. CommonLib has PlayerCharacter::playerMapMarker (0xBC4) but not its setter.
-        // SetCustomMapMarker(pc, &worldPos, assocCell) reuses or creates the marker ref, links assocCell (the
-        // worldspace persistent cell, null-safe) and fires CustomMarkerUpdate.
-        // OG id 718111 -> 0xEA7220 (1.10.163);
-        // AE id 2233021 -> 0xD63150 (1.11.221).
-        if (pc) {
-            auto* mapRoot = MapRegistry::Get().WorldForPack(world_);
-            RE::TESObjectCELL* assoc =
-                local ? pc->GetParentCell() : mapRoot ? mapRoot->persistentCell : nullptr;
-            RE::NiPoint3 pos{ static_cast<float>(fx), static_cast<float>(fy), z };
-            using set_marker_t =
-                void (*)(RE::PlayerCharacter*, const RE::NiPoint3*, RE::TESForm*);
-            static REL::Relocation<set_marker_t> setCustomMapMarker{ REL::ID({ 718111, 2233021 }) };
-            setCustomMapMarker(pc, &pos, assoc);
-        }
+        if (country && !ProjectFromParentMap(mapRoot = playerWorld, MapRegistry::Get().WorldForPack(world_), fx, fy)) return;
+        SetCustomMarker({ static_cast<float>(fx), static_cast<float>(fy), z },
+                        local ? pc->GetParentCell() : mapRoot ? mapRoot->persistentCell : nullptr);
     }
 
     void MapBridge::ClearWaypoint() {
@@ -3567,7 +3914,13 @@ namespace fo76mm {
             Emit("setWaypoint", nlohmann::json{{"px", x}, {"py", y}}.dump());
             return;
         }
-        const auto cur = Waypoint::Get().Current();
+        auto cur = Waypoint::Get().Current();
+        if (cur && cur->atlas && !MapRegistry::Get().IsCountry(world_)) {
+            if (const auto offset = MapRegistry::Get().AtlasOffset(MapRegistry::Get().WorldForPack(world_))) {
+                cur->x -= static_cast<float>(offset->first);
+                cur->y -= static_cast<float>(offset->second);
+            } else cur.reset();
+        }
         if (!cur || world_ != MapRegistry::Get().Current()) { Emit("setWaypoint", "{\"show\":false}"); return; }
         double px = 0.0, py = 0.0;
         WorldToPx(cur->x, cur->y, px, py);

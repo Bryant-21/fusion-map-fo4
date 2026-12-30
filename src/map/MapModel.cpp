@@ -69,6 +69,7 @@ namespace fo76mm {
             m.companion = Bool(j, "companion", false);
             m.pet = Bool(j, "pet", false);
             m.vendor = Bool(j, "vendor", false);
+            m.traveling = Bool(j, "traveling", false);
             m.detected = Bool(j, "detected", false);
             m.seen = Bool(j, "seen", true);
             m.deg = Num(j, "deg", 0);
@@ -77,6 +78,8 @@ namespace fo76mm {
             m.enemyLevel = static_cast<int>(Num(j, "enemy_level", 0));
             m.stars = static_cast<int>(Num(j, "stars", 0));
             m.floor = static_cast<int>(Num(j, "floor", -1));
+            m.team = static_cast<std::uint32_t>(Num(j, "team", 0));
+            m.teamPlace = static_cast<int>(Num(j, "teamPlace", 0));
             m.locationCategory = Str(j, "category");
             m.locationCategory = view::ClassifyLocation(m);
             return m;
@@ -374,7 +377,17 @@ namespace fo76mm {
                 if (marker.workshop) marker.locationCategory = view::ClassifyLocation(marker);
             }
             for (const auto& m : Arr(j, "available_maps"))
-                if (m.is_object()) w->availableMaps.push_back({Str(m, "id"), Str(m, "title")});
+                if (m.is_object()) w->availableMaps.push_back({
+                    Str(m, "id"), Str(m, "title"), Str(m, "image"),
+                    Num(m, "left", 0), Num(m, "top", 0), Num(m, "right", 0), Num(m, "bottom", 0),
+                    Num(m, "u0", 0), Num(m, "v0", 0), Num(m, "u1", 1), Num(m, "v1", 1),
+                    {Str(m, "terrain_world"), Str(m, "terrain_plugin"), static_cast<std::uint32_t>(Num(m, "terrain_object", 0)),
+                     {Num(m, "west", 0), Num(m, "north", 0), Num(m, "east", 0), Num(m, "south", 0)}}});
+            for (const auto& t : Arr(j, "towns"))
+                if (t.is_object()) w->towns.push_back({Str(t, "name"), Num(t, "x", 0), Num(t, "y", 0),
+                    std::clamp(static_cast<int>(Num(t, "size", 0)), 0, 2)});
+            w->localX = Num(j, "local_x", 0);
+            w->localY = Num(j, "local_y", 0);
             return w;
         }
 
@@ -431,6 +444,7 @@ namespace fo76mm {
             p->paidTravel = Bool(j, "paidTravel", p->paidTravel);
             p->travelFromAllInteriors = Bool(j, "travelFromAllInteriors", p->travelFromAllInteriors);
             p->survivalFastTravel = Bool(j, "survivalFastTravel", p->survivalFastTravel);
+            p->instantFastTravel = Bool(j, "instantFastTravel", p->instantFastTravel);
             p->arrowQuestNames = Bool(j, "arrowQuestNames", p->arrowQuestNames);
             const auto normalized = NormalizeMapPreferences(j);
             p->neutral = normalized["neutral"];
@@ -443,6 +457,7 @@ namespace fo76mm {
             p->interiorDoors = normalized["interiorDoors"];
             p->outdoorDoors = normalized["outdoorDoors"];
             p->outdoorDoorRange = normalized["outdoorDoorRange"];
+            p->travelCostMultiplier = normalized["travelCostMultiplier"];
             p->townNames = normalized["townNames"];
             p->untrackedQuests = normalized["untrackedQuests"];
             p->enemyLevels = normalized["enemyLevels"];
@@ -462,6 +477,9 @@ namespace fo76mm {
             p->minimapQuestEdge = normalized["minimapQuestEdge"];
             p->minimapSightOnly = normalized["minimapSightOnly"];
             p->minimapEnemiesInCombat = normalized["minimapEnemiesInCombat"];
+            p->teamMap = normalized["teamMap"];
+            p->teamMinimap = normalized["teamMinimap"];
+            p->travelingVendors = normalized["travelingVendors"];
             p->iconEnemyColor = normalized["iconEnemyColor"];
             p->iconFriendlyColor = normalized["iconFriendlyColor"];
             p->iconCompanionColor = normalized["iconCompanionColor"];
@@ -848,7 +866,7 @@ namespace fo76mm {
     }
 
     void MapModel::SetPlayer(PlayerState player) {
-        for (double* value : {&player.px, &player.py, &player.deg})
+        for (double* value : {&player.px, &player.py, &player.deg, &player.view})
             if (!std::isfinite(*value)) *value = 0;
         std::scoped_lock lock(mutex_);
         if (*state_.player != player) state_.player = std::make_shared<PlayerState>(player);

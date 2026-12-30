@@ -10,10 +10,10 @@
 
 namespace fo76mm {
     struct MapPack {
-        std::string id;  // the pack's folder name
+        std::string id;  // the pack's folder name, UTF-8
         std::string worldspace;  // WRLD EditorID to match (case-insensitive)
         std::string title;
-        std::string imageRel;    // relative to the plugin asset dir ("maps/commonwealth/map.dds"), or a
+        std::string imageRel;    // UTF-8, relative to the plugin asset dir ("maps/commonwealth/map.dds"), or a
                                  // game file ("game:Textures\\...") read through the archives
         std::string nukeImageRel; // optional same-frame image shown while targeting a nuke (map.json "nukeImage")
         double      mapW = 0.0;  // image pixel size

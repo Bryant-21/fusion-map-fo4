@@ -5,7 +5,7 @@
 namespace fo76mm {
     // Read once from Data/F4SE/Plugins/FusionMap.toml. Radii are in game units.
     struct SideCarConfig {
-        bool pipboyMap = false;
+        bool pipboyMap = true;
         std::string mOpens = "fullscreen";  // default of Map Options -> M opens
         bool  showDebugToggles = false;  // also turns on verbose marker logging
         float sightRadius      = 10000.0f;

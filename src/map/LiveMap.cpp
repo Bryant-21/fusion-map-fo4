@@ -76,6 +76,8 @@ namespace fo76mm::live {
             std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, bool>> culled;
             bool hudVisible = false;
             std::vector<std::pair<RE::TESWeather*, std::array<float, 18>>> weatherFog;
+            std::vector<std::pair<RE::TESImageSpace*, float>> weatherBlur;
+            bool godRaysOff = false;
             std::optional<std::array<std::uint32_t, 2>> lockedLOD;
             bool simpleWater = false;
             bool lockedUpdates = false;
@@ -143,10 +145,15 @@ namespace fo76mm::live {
         // ramps fog to opaque anyway (so the horizon meets the sky), and from map height every pixel is past that. So
         // Sky::UpdateFog's inputs, the current and last weather's fogData (near/far [0..3] day and night, max [6]/[7]),
         // go past any map camera's far plane, and come back on leaving, before the undo transition's Sky::Update.
+        //
+        // Two more things fog up the map. Fog, rain and storm weathers blur by distance through their image spaces' depth
+        // of field, which from map height covers the whole screen; its strength is read by the same Sky::Update(0). God
+        // rays (volumetric light) veil everything below the camera.
         constexpr float kFogNear = 1.0e7F;
         constexpr float kFogFar = 2.0e7F;
 
-        void ClearFog() {
+        void ClearWeatherHaze() {
+            saved.godRaysOff = std::exchange(RE::NVGodrays::GetRuntimeDisabled(), true);
             auto* sky = RE::Sky::GetSingleton();
             if (!sky) return;
             for (auto* weather : {sky->currentWeather, sky->lastWeather}) {
@@ -158,11 +165,17 @@ namespace fo76mm::live {
                 fog[0] = fog[2] = kFogNear;
                 fog[1] = fog[3] = kFogFar;
                 fog[6] = fog[7] = 0.0F;
+                for (auto* imageSpace : weather->imageSpace) {
+                    if (!imageSpace || std::ranges::contains(saved.weatherBlur, imageSpace, &decltype(saved.weatherBlur)::value_type::first)) continue;
+                    saved.weatherBlur.emplace_back(imageSpace, std::exchange(imageSpace->data.dofData.strength, 0.0F));
+                }
             }
         }
 
-        void RestoreFog() {
+        void RestoreWeatherHaze() {
             for (const auto& [weather, fog] : saved.weatherFog) std::ranges::copy(fog, weather->fogData);
+            for (const auto& [imageSpace, strength] : saved.weatherBlur) imageSpace->data.dofData.strength = strength;
+            RE::NVGodrays::GetRuntimeDisabled() = saved.godRaysOff;
         }
 
         // Map mode loads one locked LOD level for the whole world ([MapMenu] uLockedTerrainLOD 32 /
@@ -256,7 +269,7 @@ namespace fo76mm::live {
             if (!liveWorld) return;
             passQuickCull = false;
             for (auto& held : heldPlayer) held = nullptr;
-            RestoreFog();
+            RestoreWeatherHaze();
             static REL::Relocation<void (*)()> undoImmediateTransition{ids::WorldMapUndoImmediateTransition};
             static REL::Relocation<bool*> inMapMode{ids::WorldMapInMapMode};
             static REL::Relocation<void (*)(RE::Precipitation*)> flushPrecipitation{ids::PrecipitationFlushAll};
@@ -336,8 +349,8 @@ namespace fo76mm::live {
             liveWorld = &world;
             enteredAt = std::chrono::steady_clock::now();
             // Before the transitions: their Sky::Update(0) is the only one while the map pauses the game
-            // (Main::OnIdle_UpdateSky skips menu mode), so it must see the fog already moved.
-            ClearFog();
+            // (Main::OnIdle_UpdateSky skips menu mode), so it must see the haze already gone.
+            ClearWeatherHaze();
             if (const auto [terrain, objects] = LockedLODSettings(); terrain && objects) {
                 saved.lockedLOD = std::array{terrain->GetUInt(), objects->GetUInt()};
                 LockMapLOD({kNoLevel, kNoLevel});
@@ -524,7 +537,8 @@ namespace fo76mm::live {
             return;
         }
         auto& trampoline = REL::GetTrampoline();
-        if (trampoline.empty()) trampoline.create(14);
+        // Room for both of the plugin's call patches, here and in InstantTravel, whichever installs first.
+        if (trampoline.empty()) trampoline.create(28);
         recomputeQuickCull = reinterpret_cast<decltype(recomputeQuickCull)>(trampoline.write_call<5>(site, RecomputeQuickCull));
     }
 }

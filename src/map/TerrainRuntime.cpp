@@ -36,6 +36,8 @@ namespace fo76mm::topo {
                     cached_.push_front(cached);
                     return cached.second;
                 }
+                // The picker asks for several regions each frame. A thumbnail must never cancel an in-flight read.
+                if (request.overview && current_) return nullptr;
                 if (!current_ || !(*current_ == request)) {
                     cancel_.request_stop();
                     cancel_ = std::stop_source{};
@@ -61,10 +63,13 @@ namespace fo76mm::topo {
                     lock.lock();
                     if (cancel.stop_requested()) continue;
                     if (raster->error.empty())
-                        spdlog::info("map terrain {}: {} tiles, {}x{}, spacing {}, {} bytes in memory", request.world,
-                            raster->tiles, raster->terrain.width, raster->terrain.height, raster->terrain.step, raster->rgba.size());
+                        spdlog::info("map terrain {}: {} tiles, {}x{}, spacing {}, {} bytes in memory, cell bounds [{},{}) to [{},{})", request.world,
+                            raster->tiles, raster->terrain.width, raster->terrain.height, raster->terrain.step, raster->rgba.size(),
+                            raster->terrain.bounds.left / 4096, raster->terrain.bounds.right / 4096,
+                            raster->terrain.bounds.bottom / 4096, raster->terrain.bounds.top / 4096);
                     else spdlog::warn("map terrain {}: {}", request.world, raster->error);
                     for (const auto& plugin : raster->skipped) spdlog::warn("map terrain {}: left out unreadable plugin {}", request.world, plugin);
+                    current_.reset();
                     cached_.emplace_front(request, std::move(raster));
                     while (cached_.size() > 2) cached_.pop_back();
                 }

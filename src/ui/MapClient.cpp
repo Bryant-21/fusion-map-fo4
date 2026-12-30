@@ -3,6 +3,7 @@
 #endif
 #include "ui/MapClient.h"
 
+#include "fusionframework/Config.h"
 #include "fusionui/Kit.h"
 #include "fusionui/Paths.h"
 #include "map/view/MapScale.h"
@@ -126,7 +127,7 @@ namespace fo76mm::ui {
         fusionui::icons::Load(device_);
         if (view_ == View::Settings) return;
         if (!std::filesystem::is_regular_file(mapAtlas) || !fusionui::icons::HasArt("fo4_POI"))
-            spdlog::warn("map: map icon pack missing at {}", mapAtlas.string());
+            spdlog::warn("map: map icon pack missing at {}", fusionframework::config::Utf8(mapAtlas));
     }
 
     void MapClient::OnDeviceLost() {
@@ -135,8 +136,12 @@ namespace fo76mm::ui {
 #endif
         interiorTexture_.Release();
         realisticTexture_.Release();
+        CountryTiles::Get().Release();
         for (auto& [_, texture] : textures_) texture.Release();
         textures_.clear();
+        regionTerrain_.clear();
+        for (auto& [_, portrait] : teamPortraits_) portrait.second.Release();
+        teamPortraits_.clear();
         fusionui::icons::ReleaseDeviceObjects();
         packAtlas_.Release();
         packAtlasId_.clear();
@@ -154,9 +159,9 @@ namespace fo76mm::ui {
         if (packId == packAtlasId_ || !device_) return;
         packAtlasId_ = packId;
         packAtlas_.Release();
-        const auto file = fusionui::PluginAssetDir() / "maps" / packId / "icons" / "atlas.json";
+        const auto file = fusionui::PluginAssetDir() / "maps" / std::u8string(packId.begin(), packId.end()) / "icons" / "atlas.json";
         if (std::filesystem::exists(file) && !packAtlas_.Load(device_, file))
-            spdlog::warn("map: pack icon atlas unreadable at {}", file.string());
+            spdlog::warn("map: pack icon atlas unreadable at {}", fusionframework::config::Utf8(file));
     }
 
     std::string MapClient::MarkerKey(std::string_view symbol) const {
@@ -200,6 +205,21 @@ namespace fo76mm::ui {
         }
         bounds = image->bounds;
         return texture;
+    }
+
+    const topo::Terrain* MapClient::RegionTerrain(const WorldState::MapRef& map) {
+        if (!map.terrain.bounds.Valid() || !topo::RuntimeConfigured()) return nullptr;
+        if (const auto it = regionTerrain_.find(map.id); it != regionTerrain_.end()) return &it->second;
+        auto request = map.terrain;
+        request.overview = true;
+        const auto data = topo::RequestTerrain(request);
+        if (!data || !data->error.empty()) return nullptr;
+        auto texture = UploadRgba(data->terrain.width, data->terrain.height, data->rgba.data());
+        if (!texture) return nullptr;
+        auto& terrain = regionTerrain_[map.id] = data->terrain;
+        terrain.image = "region-terrain/" + map.id;
+        textures_.emplace(terrain.image, std::move(texture));
+        return &terrain;
     }
 
     const topo::Terrain* MapClient::Topography() {
@@ -294,8 +314,8 @@ namespace fo76mm::ui {
         } else
 #endif
         {
-            const auto path = fusionui::PluginAssetDir() / imageRel;
-            source = path.string();
+            const auto path = fusionui::PluginAssetDir() / std::u8string(imageRel.begin(), imageRel.end());
+            source = fusionframework::config::Utf8(path);
             texture = path.extension() == ".dds" ? fusionui::LoadDds(device_, path) : fusionui::LoadImageFile(device_, path);
         }
         if (!texture && required) spdlog::warn("map: cannot load {}", source);
@@ -318,6 +338,19 @@ namespace fo76mm::ui {
     fusionui::Texture MapClient::UploadRgba(int width, int height, const std::uint8_t* rgba) {
         if (!device_) return {};
         return fusionui::CreateRgbaTexture(device_, width, height, rgba).value_or(fusionui::Texture{});
+    }
+
+    const fusionui::Texture* MapClient::TeamPortraitTexture(std::uint32_t formID) {
+        constexpr int kSide = 128;
+        auto& [revision, texture] = teamPortraits_[formID];
+        if (fo76mm::ui::TeamPortrait(formID, nullptr) != revision) {
+            texture.Release();
+            std::vector<std::uint8_t> rgba(kSide * kSide * 4);
+            revision = fo76mm::ui::TeamPortrait(formID, rgba.data());
+            if (revision) texture = UploadRgba(kSide, kSide, rgba.data());
+            if (!texture) revision = 0;
+        }
+        return texture ? &texture : nullptr;
     }
 
     void MapClient::Draw(const fusionui::FrameContext& frame) {

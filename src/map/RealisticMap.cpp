@@ -1,4 +1,5 @@
 #include "map/RealisticMap.h"
+#include "fusionframework/Config.h"
 #include "ui/UiText.h"
 
 #ifndef NOMINMAX
@@ -271,8 +272,8 @@ namespace fo76mm::realistic {
                             stamp << signature << '\n';
                             stamp.flush();
                             if (!stamp) throw std::runtime_error("Cannot save world-render cache signature");
-                            spdlog::info("realistic map: cached {} at {}", request.world, image.string());
-                        } else spdlog::info("realistic map: using complete world cache for {} at {}", request.world, image.string());
+                            spdlog::info("realistic map: cached {} at {}", request.world, fusionframework::config::Utf8(image));
+                        } else spdlog::info("realistic map: using complete world cache for {} at {}", request.world, fusionframework::config::Utf8(image));
                         Publish(entry, generation, {image, frame, {}, std::format("{}-{}", signature, generation)});
                     } catch (const std::exception& error) {
                         if (!cancel.stop_requested()) {

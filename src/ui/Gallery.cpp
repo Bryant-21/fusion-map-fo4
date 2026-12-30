@@ -178,7 +178,7 @@ namespace fo76mm::ui {
             } else if (const auto error = s.galleryErrors.find(photo.id); error != s.galleryErrors.end()) {
                 const float size = Text(16);
                 const ImVec2 extent = fonts.bold->CalcTextSizeA(size, FLT_MAX, imageW - 2 * padding, error->second.c_str());
-                list->AddText(fonts.bold, size, {imageMin.x + (imageW - extent.x) / 2, imageMin.y + (imageH - extent.y) / 2}, kError,
+                list->AddText(fonts.bold, size, {imageMin.x + (imageW - extent.x) / 2, imageMin.y + (imageH - extent.y) / 2}, theme::WarningInk(kError),
                               error->second.c_str(), nullptr, imageW - 2 * padding);
             }
             float y = imageMax.y + Text(8);
@@ -320,8 +320,8 @@ namespace fo76mm::ui {
                 const ImVec2 label = ImGui::CalcTextSize(i18n::Text("Back to gallery").c_str());
                 const ImVec2 button{label.x + Text(24), label.y + Text(14)};
                 const ImVec2 at = ImGui::GetCursorScreenPos();
-                list->AddRectFilled(at, {at.x + button.x, at.y + button.y}, IM_COL32(7, 12, 14, 184));
-                list->AddRect(at, {at.x + button.x, at.y + button.y}, IM_COL32(215, 223, 220, 115));
+                list->AddRectFilled(at, {at.x + button.x, at.y + button.y}, theme::Fill(IM_COL32(7, 12, 14, 184)));
+                list->AddRect(at, {at.x + button.x, at.y + button.y}, theme::Fo76() ? IM_COL32(215, 223, 220, 115) : theme::Edge());
                 ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {.5F, .5F});
                 if (theme::Button(i18n::Text("Back to gallery").c_str(), button)) CloseViewer(s);
                 ImGui::PopStyleVar();

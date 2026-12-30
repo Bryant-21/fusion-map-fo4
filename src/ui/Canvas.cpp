@@ -3,6 +3,7 @@
 #endif
 #include "ui/Views.h"
 
+#include "fusionframework/Config.h"
 #include "fusionui/GameStyle.h"
 #include "fusionui/QuestMarkers.h"
 #include "fusionui/Kit.h"
@@ -14,6 +15,8 @@
 #include "map/view/MarkerIconKey.h"
 #include "map/view/Palette.h"
 #include "ui/MapClient.h"
+#include "ui/CountryMap.h"
+#include "ui/CrossingMap.h"
 #include "ui/TopographyRenderer.h"
 #include "ui/Theme.h"
 #include "ui/NativeDispatch.h"
@@ -89,6 +92,10 @@ namespace fo76mm::ui {
         void SaveRegionViewNow(UiState& s, view::Viewport vp) {
             s.viewDirty = false;
             if (!s.world || s.world->id.empty()) return;
+            if (IsCountry(s.world->image)) {
+                s.countryScale = s.view.s;
+                return;
+            }
             const auto saved = view::Save(s.view, vp, s.world->mapW, s.world->mapH);
             if (!view::IsValid(saved)) return;
             if (s.lastSaved && s.lastSaved->x == saved.x && s.lastSaved->y == saved.y && s.lastSaved->zoom == saved.zoom) return;
@@ -127,13 +134,22 @@ namespace fo76mm::ui {
                 s.markerColor = s.world->markerColor;
                 s.markerColorize = s.world->markerColorize;
                 s.markerColorSet = s.world->markerColorSet;
-                if (s.world->hasBaked) s.baked = baked::Load(fusionui::PluginAssetDir() / "maps" / s.world->id);
+                if (s.world->hasBaked) s.baked = baked::Load(fusionui::PluginAssetDir() / "maps" / std::u8string(s.world->id.begin(), s.world->id.end()));
                 client.UsePackAtlas(s.world->id, s.world->scenePlugin);
                 s.view = {view::CoverScale(vp, s.world->mapW, s.world->mapH), 0, 0};
                 if (s.world->savedView) {
                     s.view = view::Restore(*s.world->savedView, vp, s.world->mapW, s.world->mapH);
                     s.haveCentered = true;
                     s.lastSaved = s.world->savedView;
+                }
+                if (IsCountry(s.world->image) && model.player->region) {
+                    // The frame moves with the player, so a saved centre would name another place.
+                    constexpr double kShownCells = 56;
+                    s.view.s = s.countryScale > 0 ? s.countryScale : vp.height / (kShownCells * country::kPixelsPerCell);
+                    const auto [x, y] = *model.player->region;
+                    view::CenterOn(s.view, (x - s.world->worldBounds.left / country::kCell) * country::kPixelsPerCell,
+                                   (y + s.world->worldBounds.top / country::kCell) * country::kPixelsPerCell, vp, s.world->mapW, s.world->mapH);
+                    s.haveCentered = true;
                 }
                 s.lastView = s.view;
             }
@@ -195,9 +211,9 @@ namespace fo76mm::ui {
 
         const fusionui::Texture* FirstTexture(MapClient& client, std::initializer_list<std::string> candidates) {
             for (const auto& candidate : candidates) {
-                std::filesystem::path path(candidate);
+                std::filesystem::path path(std::u8string(candidate.begin(), candidate.end()));
                 if (!candidate.starts_with("game:") && path.extension() != ".dds") {
-                    if (const auto* dds = client.MapTexture(path.replace_extension(".dds").generic_string(), false)) return dds;
+                    if (const auto* dds = client.MapTexture(fusionframework::config::Utf8(path.replace_extension(".dds")), false)) return dds;
                 }
                 if (const auto* texture = client.MapTexture(candidate, false)) return texture;
             }
@@ -228,9 +244,22 @@ namespace fo76mm::ui {
         void DrawMapImage(MapClient& client, ImDrawList* list, const UiState& s, const MapState& model,
                           const view::Palette& pip, view::Viewport vp) {
             const auto& world = *s.world;
+            if (IsCountry(world.image)) {
+                const AtlasView atlas{ToScreen(s.view, 0, 0), world.worldBounds.left / country::kCell, -world.worldBounds.top / country::kCell,
+                                      s.view.s * country::kPixelsPerCell};
+                DrawCountryMap(client, list, world, atlas, {0, 0}, {static_cast<float>(vp.width), static_cast<float>(vp.height)}, CurrentMarkerSize(s, vp));
+                return;
+            }
+            if (IsCrossing(world.image)) {
+                for (const auto& map : world.availableMaps) {
+                    if (map.id != world.id || map.right <= map.left || map.bottom <= map.top) continue;
+                    DrawCrossing(list, map, ToScreen(s.view, map.u0 * world.mapW, map.v0 * world.mapH),
+                                 ToScreen(s.view, map.u1 * world.mapW, map.v1 * world.mapH));
+                    return;
+                }
+            }
             const auto& mode = model.config->mapMode;
-            // A world with no map image (Skyrim, Starfield) shows the Relief Atlas topography in every style that would
-            // draw that image; where the live world is not shown, Live falls back to the map image, and to the relief.
+            // Live falls back to the map image, then to the world's default terrain rendering.
             const bool drawn = world.image.starts_with(MapPackLoader::kDrawnPrefix);
             const bool realistic = mode == "realistic" && !model.nuke->active && !world.image.starts_with("interior:");
             if (realistic) {
@@ -271,7 +300,7 @@ namespace fo76mm::ui {
             if (drawn && !texture && !topographic && !model.nuke->active) {
                 if (const auto* terrain = client.Topography()) {
                     auto atlas = *model.config;
-                    atlas.mapMode = topo::Styles[0].id;
+                    atlas.mapMode = topo::DefaultTerrainStyle(world.worldspace, world.terrainPlugin);
                     const auto bounds = topo::Project(terrain->bounds, world.worldBounds, world.mapW, world.mapH);
                     relief = DrawTopographicImage(list, *client.MapTexture(terrain->image, false),
                         ToScreen(s.view, bounds.left, bounds.top), ToScreen(s.view, bounds.right, bounds.bottom), *terrain, atlas);
@@ -573,11 +602,12 @@ namespace fo76mm::ui {
             if (client.IsPipboy()) return false;
             const auto& world = *s.world;
             const auto& b = world.worldBounds;
-            // The Live style, and the styles that would draw a map image a drawn world does not have.
+            // Keep Skyrim's grayscale map for image styles even when the live camera is available.
             const auto& mode = model.config->mapMode;
             const bool style = mode == "live" ||
-                (world.image.starts_with(MapPackLoader::kDrawnPrefix) && mode != "realistic" && topo::StyleIndex(mode) < 0);
-            const bool wanted = style && !world.image.starts_with("interior:") && !model.nuke->active && b.Valid();
+                (world.image.starts_with(MapPackLoader::kDrawnPrefix) && mode != "realistic" && topo::StyleIndex(mode) < 0 &&
+                 topo::DefaultTerrainStyle(world.worldspace, world.terrainPlugin) != topo::kSkyrimRelief);
+            const bool wanted = style && !IsCrossing(world.image) && !IsCountry(world.image) && !world.image.starts_with("interior:") && !model.nuke->active && b.Valid();
             const bool heights = topo::RuntimeConfigured();
             const auto raster = wanted && heights ? topo::RequestTerrain({world.worldspace, world.terrainPlugin, world.terrainObject, b}) : nullptr;
             // The camera's height follows the ground; entering before the heights load framed it over height 0 and
@@ -784,6 +814,12 @@ namespace fo76mm::ui {
         return true;
     }
 
+    // A traveling merchant is the brahmin with the style's own caps icon at its feet.
+    void DrawTravelingCap(ImDrawList* list, std::string_view key, ImVec2 center, float size, const view::Palette& palette, float alpha) {
+        if (key == "map.vendor.traveling")
+            DrawSharedIcon(list, "currency.caps", {center.x + size * 0.3F, center.y + size * 0.3F}, size * 0.45F, palette, alpha);
+    }
+
     void DrawActorIcon(ImDrawList* list, const view::Marker& m, const view::ActorFilters& filters, ImVec2 center, float size,
                        const view::Palette& palette, float alpha) {
         if (m.pet && !m.dead) {
@@ -794,6 +830,22 @@ namespace fo76mm::ui {
             return;
         }
         DrawSharedIcon(list, view::ActorIconKey(m, filters), center, size, palette, alpha);
+        DrawTravelingCap(list, view::ActorIconKey(m, filters), center, size, palette, alpha);
+    }
+
+    bool DrawTeamPortrait(MapClient& client, ImDrawList* list, const view::Marker& m, ImVec2 center, float size, float alpha) {
+        const auto* texture = m.team && !m.dead ? client.TeamPortraitTexture(m.team) : nullptr;
+        if (!texture) return false;
+        const float half = size / 2, rim = std::max(1.0F, size / 24);
+        const auto a = static_cast<int>(alpha * 255);
+        // The portrait's own alpha, tinted dark and nudged eight ways, outlines whatever shape the player cut it to.
+        for (const auto [dx, dy] : {std::pair{-1.0F, 0.0F}, {1.0F, 0.0F}, {0.0F, -1.0F}, {0.0F, 1.0F},
+                                    {-0.7F, -0.7F}, {0.7F, -0.7F}, {-0.7F, 0.7F}, {0.7F, 0.7F}})
+            list->AddImage(texture->Id(), {center.x - half + dx * rim, center.y - half + dy * rim},
+                {center.x + half + dx * rim, center.y + half + dy * rim}, {0, 0}, {1, 1}, IM_COL32(0x12, 0x14, 0x14, a));
+        list->AddImage(texture->Id(), {center.x - half, center.y - half}, {center.x + half, center.y + half}, {0, 0}, {1, 1},
+            IM_COL32(255, 255, 255, a));
+        return true;
     }
 
     view::PaletteContext MakePaletteContext(const UiState& s, const MapState& model) {
@@ -968,7 +1020,8 @@ namespace fo76mm::ui {
             }
             const auto palette = view::MarkerPalette(m, vis, paletteCtx);
             if (m.kind == view::MarkerKind::Actor) {
-                DrawActorIcon(list, m, vis.actors, c, actorSize * hoverScale, palette, view::FloorAlpha(m, vis));
+                if (!DrawTeamPortrait(client, list, m, c, actorSize * 2.0F * hoverScale, view::FloorAlpha(m, vis)))
+                    DrawActorIcon(list, m, vis.actors, c, actorSize * (m.traveling ? 1.6F : 1.0F) * hoverScale, palette, view::FloorAlpha(m, vis));
                 continue;
             }
             if (IsObjective(m) && !objectives.Contains(c)) continue;  // its edge arrow shows instead
@@ -979,6 +1032,7 @@ namespace fo76mm::ui {
             if (DrawBuiltinIcon(list, m.sym, iconCenter, iconSize, alpha, prefs.colorblindPalette, m.tracked, m.mainQuest)) continue;
             if (!client.DrawMarkerIcon(list, m.sym, iconCenter, iconSize, ToPalette4(palette), alpha))
                 list->AddCircleFilled(c, iconSize * 0.25F, Col(palette.bright, alpha));
+            DrawTravelingCap(list, m.sym, iconCenter, iconSize, palette, alpha);
             if (IsFavorite(s, m)) DrawFavoriteBadge(list, c.x, c.y, iconSize, view::QuestPaletteFor(prefs.colorblindPalette));
         }
         DrawAttackPings(list, s, model, markerSize);

@@ -26,8 +26,10 @@ namespace fo76mm::view {
 
     void ClampLiveZoom(View& v, Viewport vp, double mapW, double mapH, double maxScale) {
         v.maxScale = maxScale;
-        const double limit = std::max(maxScale, CoverScale(vp, mapW, mapH));
+        const double cover = CoverScale(vp, mapW, mapH), limit = std::max(maxScale, cover);
         if (v.s > limit) ZoomAt(v, limit / v.s, vp.width / 2, vp.height / 2, vp, mapW, mapH);
+        // The flat map zooms out past cover; the camera must not be posed from that height.
+        else if (v.s < cover) ZoomAt(v, cover / v.s, vp.width / 2, vp.height / 2, vp, mapW, mapH);
     }
 
     LivePose FrameLivePose(const View& v, Viewport vp, const maptf::Affine& affine, const LiveLens& lens,

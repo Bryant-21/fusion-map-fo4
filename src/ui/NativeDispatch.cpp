@@ -3,6 +3,8 @@
 
 #include "map/MapBridge.h"
 #include "fusionui/Tasks.h"
+#include "fusionframework/Api.h"
+#include "fusionframework/contracts/B21Teams.h"
 
 namespace fo76mm::ui {
     namespace {
@@ -34,5 +36,10 @@ namespace fo76mm::ui {
             }
             it->second(payload.c_str());
         });
+    }
+
+    std::uint64_t TeamPortrait(std::uint32_t formID, std::uint8_t* rgba) {
+        static const auto* teams = fusionframework::api::Find<B21Teams_Api>(kB21TeamsApi);
+        return FUSIONFRAMEWORK_API_HAS(teams, portrait) ? teams->portrait(formID, rgba) : 0;
     }
 }

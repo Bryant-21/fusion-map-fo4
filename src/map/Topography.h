@@ -20,6 +20,8 @@ namespace fo76mm::topo {
         {"topo_ink", "Ink Map", "Fine contours and slope hatching in a restrained field sketch."},
     }};
     int StyleIndex(std::string_view mode);
+    inline constexpr std::string_view kSkyrimRelief = "skyrim_relief";
+    std::string_view DefaultTerrainStyle(std::string_view world, std::string_view plugin);
     std::string CacheKey(std::string_view worldspace);
 
     struct Bounds {

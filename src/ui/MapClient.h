@@ -6,6 +6,7 @@
 #include "fusionui/Texture.h"
 #include "map/MapModel.h"
 #include "map/InteriorMap.h"
+#include "ui/CountryTiles.h"
 #include "ui/WorldTexture.h"
 #include "ui/UiState.h"
 
@@ -39,6 +40,10 @@ namespace fo76mm::ui {
         const fusionui::Texture* RealisticTexture(topo::Bounds& bounds);
         const std::string& RealisticStatus() const { return realisticStatus_; }
         const topo::Terrain* Topography();
+        const topo::Terrain* RegionTerrain(const WorldState::MapRef& map);
+        void VisitCountry(const country::Rect& area, double pixelsPerCell, const CountryTiles::Draw& draw) {
+            CountryTiles::Get().Visit(device_, area, pixelsPerCell, draw);
+        }
         const std::string& TerrainStatus() const { return terrainStatus_; }
         // A map pack may carry its own icons (maps/<id>/icons/atlas.json; BACUP writes one for Appalachia). Marker
         // icons come from it first, then from fusionui's map icon pack (fusionui::icons).
@@ -50,6 +55,8 @@ namespace fo76mm::ui {
                             const fusionui::Palette4& palette, float alpha = 1.0F) const;
         // A texture the caller owns and releases; empty without a device.
         fusionui::Texture UploadRgba(int width, int height, const std::uint8_t* rgba);
+        // A B21_Teams member's portrait (TeamPortrait), uploaded again when it changes; null while it has none.
+        const fusionui::Texture* TeamPortraitTexture(std::uint32_t formID);
 
     private:
         View view_;
@@ -59,9 +66,11 @@ namespace fo76mm::ui {
         std::string packAtlasId_;
         std::string_view markerPrefix_ = "fo4_";
         std::unordered_map<std::string, fusionui::Texture> textures_;
+        std::unordered_map<std::uint32_t, std::pair<std::uint64_t, fusionui::Texture>> teamPortraits_;
         std::string terrainWorld_;
         std::string terrainStatus_;
         std::optional<topo::Terrain> terrain_;
+        std::unordered_map<std::string, topo::Terrain> regionTerrain_;
         ID3D11Device* device_{};
         fusionui::Texture interiorTexture_;
         WorldTexture realisticTexture_;

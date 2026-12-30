@@ -119,7 +119,7 @@ namespace fo76mm::view {
         if (m.dead) return "hud.enemy.skull";
         if (m.companion) return "compass.teammate";
         // Fusion UI's only store icon; each game style draws its own shop art for it.
-        if (filters.vendors && IsFriendlyVendor(m)) return "compass.vendor.legendary";
+        if (filters.vendors && IsFriendlyVendor(m)) return m.traveling ? "map.vendor.traveling" : "compass.vendor.legendary";
         if (m.stars > 0) return "hud.enemy.legendary";
         return "compass.enemy";
     }
@@ -159,6 +159,8 @@ namespace fo76mm::view {
         if (m.dead) text = i18n::Text("Unlooted corpse") + " \xC2\xB7 " + text;
         else text += std::string(" \xC2\xB7 ") + (m.hostile ? i18n::Text("Hostile") : IsFriendlyVendor(m) ? i18n::Text("Vendor") :
                                                   m.neutral ? i18n::Text("Neutral") : i18n::Text("Friendly"));
+        if (m.teamPlace == 1) text += " \xC2\xB7 " + i18n::Text("Waiting");
+        if (m.teamPlace == 2) text += " \xC2\xB7 " + i18n::Text("Sent home");
         if (m.stars > 0) {
             text += " \xC2\xB7 ";
             for (int i = 0; i < m.stars; ++i) text += "\xE2\x98\x85";

@@ -82,16 +82,25 @@ namespace fo76mm::interior {
         bool worldDrawn = false;  // main thread
 
         // Between frames nobody holds the device context, and overlays drawn at Present may have left it in their own state.
+        // Outside a frame Renderer::SetPerFrameConstants uploads nothing, so the map drew through the UI's last 3D camera
+        // (Interface3D) and wrote no pixel: the map showed the player's view left in the G-buffer.
         class UseRenderer {
         public:
             UseRenderer() {
                 RE::BSGraphics::Renderer::GetSingleton()->Lock();
                 static REL::Relocation<void (*)(RE::BSGraphics::Renderer*)> reset{RE::ID::BSGraphics::Renderer::ResetState};
                 reset(RE::BSGraphics::Renderer::GetSingleton());
+                insideFrame_ = std::exchange(RE::BSGraphics::State::GetSingleton()->insideFrame, true);
             }
-            ~UseRenderer() { RE::BSGraphics::Renderer::GetSingleton()->Unlock(); }
+            ~UseRenderer() {
+                RE::BSGraphics::State::GetSingleton()->insideFrame = insideFrame_;
+                RE::BSGraphics::Renderer::GetSingleton()->Unlock();
+            }
             UseRenderer(const UseRenderer&) = delete;
             UseRenderer& operator=(const UseRenderer&) = delete;
+
+        private:
+            bool insideFrame_{};
         };
 
         struct LocalCamera : RE::TESCamera {

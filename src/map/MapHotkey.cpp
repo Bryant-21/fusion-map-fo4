@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "map/MapHotkey.h"
+#include "GameIDs.h"
 #include "map/MapBridge.h"
 #include "map/MapMenuPolicy.h"
 #include "map/MapRegistry.h"
@@ -8,6 +9,7 @@
 #include "map/RealtimePipboyPolicy.h"
 #include "fusionui/Keybindings.h"
 #include "fusionframework/InputHandlers.h"
+#include "ui/Shortcuts.h"
 #include "ui/UiText.h"
 
 #include <chrono>
@@ -131,6 +133,18 @@ namespace fo76mm {
             mapPress.raisedGlance = !wasRaised && realtime_pipboy::Raised();
         }
 
+        // Only the game's own pause key takes the save picture (MenuOpenHandler), before the menu opens. Without it a save
+        // made from here kept the picture of an earlier menu, or had none.
+        void OpenPauseMenu() {
+            auto* queue = RE::UIMessageQueue::GetSingleton();
+            if (!queue) return;
+            if (auto* saves = RE::BGSSaveLoadManager::GetSingleton()) {
+                static REL::Relocation<void (*)(RE::BGSSaveLoadManager*)> takePicture{ids::BufferSceneScreenShot};
+                takePicture(saves);
+            }
+            queue->AddMessage("PauseMenu", RE::UI_MESSAGE_TYPE::kShow);
+        }
+
         void OnMapPress(const RE::ButtonEvent& e) {
             const int key = KeyOf(e);
             // Map Options -> Hold to show: the arm is up only while the key is.
@@ -141,7 +155,7 @@ namespace fo76mm {
                     if (hold && press.raisedGlance && realtime_pipboy::Raised()) realtime_pipboy::HandleMapKey();
                 } else if (key == kStart) {
                     // The pause menu vanilla would have opened on the press.
-                    if (auto* queue = RE::UIMessageQueue::GetSingleton()) queue->AddMessage("PauseMenu", RE::UI_MESSAGE_TYPE::kShow);
+                    OpenPauseMenu();
                 } else if (!hold) {
                     // On the release, so nothing of this press is left to reach the open map or the game.
                     OpenMap(e, press.use);
@@ -177,10 +191,10 @@ namespace fo76mm {
             fusionui::keys::Register("FusionMap", "Fusion Map", [] {
                 const auto [key, modifiers] = fusionui::keys::CurrentHotkey("FusionMap", "OpenMapKey");
                 return std::vector<fusionui::keys::Binding>{
-                    {"closeMap", "Close full-screen map", "", fusionui::keys::FromKeyCode(key), modifiers, false, {"Full-screen map"}, "press"},
-                    {"closeMapPad", "Close full-screen map", "", 277, 0, false, {"Full-screen map"}, "press"}
+                    {"closeMap", "Close full-screen map", "", fusionui::keys::FromKeyCode(key), modifiers, false, {"Full-screen map"}, "press"}
                 };
             });
+            ui::shortcuts::Register();
             fusionui::keys::RegisterHandledHotkey("FusionMap", "Fusion Map", {"OpenMapKey", i18n::Text("Open map"), kM},
                 [](fusionui::keys::Binding& binding) {
                     binding.trigger = MapBridge::Get().OpensPipboy() && MapBridge::Get().GlanceHold() ? "hold" : "press";

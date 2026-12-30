@@ -9,6 +9,7 @@
 #include "fusionframework/Translations.h"
 #include "map/DiscoveryTracker.h"
 #include "map/DynamicMarkers.h"
+#include "map/InstantTravel.h"
 #include "map/LiveMap.h"
 #include "map/MapBridge.h"
 #include "map/MapHotkey.h"
@@ -160,6 +161,7 @@ void on_message(F4SE::MessagingInterface::Message* msg)
         fo76mm::MapHotkey::Register();
         fo76mm::MapBridge::Get().Install();
         fo76mm::live::Install();
+        fo76mm::instant_travel::Install();
         const auto& cfg = fo76mm::Config();
         if (cfg.pipboyMap) fo76mm::pipboy::Install();
         if (fusionui::Available()) fo76mm::realtime_pipboy::Install();

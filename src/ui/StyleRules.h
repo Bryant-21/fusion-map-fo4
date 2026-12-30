@@ -61,7 +61,12 @@ namespace fo76mm::ui::style {
 
     // The bottom bar's row drawn at `fit` measured `used` against `room`: the next frame's fit fills the room, never past
     // full size. Its fixed-size parts (padding, square zoom buttons) make it settle over a few frames.
-    inline float FooterFit(float fit, float room, float used) {
-        return used > 0 && room > 0 ? std::clamp(fit * room / used, 0.5F, 1.0F) : 1.0F;
+    // ImGui draws text at whole-pixel sizes, so a slightly larger fit can widen the row by a whole step. Growing leaves room
+    // for that step of the row's smallest text: without it the bar flickers between a size too wide and one too narrow.
+    inline float FooterFit(float fit, float room, float used, float smallestText) {
+        if (used <= 0 || room <= 0) return 1.0F;
+        float change = room / used;
+        if (change > 1) change = std::max(1.0F, change / (1 + 1 / (smallestText * fit - 0.5F)));
+        return std::clamp(fit * change, 0.5F, 1.0F);
     }
 }

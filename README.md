@@ -19,9 +19,11 @@ record has a map texture and map bounds gets a map, whichever plugin adds it.
 
 Markers come from the game: locations with their discovery state, quest targets with their objective
 text, the custom waypoint, workshops and settlements (ratings, attacks and supply lines) and nearby NPCs:
-friendly and neutral ones around you, enemies and companions from the compass list (with filters). Fast travel runs the game's
+friendly and neutral ones, companions and unlooted corpses around you, enemies from the compass list (with filters). Fast travel runs the game's
 own checks. Search covers locations, quests, workshops, pins and nearby NPCs. Pins, favorites, the
 exploration trail and fog of war are saved with the character in the F4SE co-save.
+
+On an ultrawide screen the map shows the 16:9 view with the extra width at the sides, and the flat map zooms out until it fits. Panels, popups and the gallery take the selected style and HUD colour.
 
 Styles: Live, Realistic, Standard, Color, Dynamic Color, Pip-Boy, Custom and six topographic styles
 (Relief Atlas, Paper Contours, Night Survey, Slope Study, Ocean Chart, Ink Map).
@@ -173,14 +175,14 @@ Markers are saved in the map's co-save and capped at 256. The wire layout is in
 
 ## FusionMap.toml
 
-`Data/F4SE/Plugins/FusionMap.toml` is read at game start; every change needs a restart. Where Map Options has
+`Data/F4SE/Plugins/FusionMap.toml` is read at game start; every change needs a restart. Your changes survive an update of the mod. Where Map Options has
 the same choice, the in-game choice overrides the key.
 
 * PipboyMap (`[Pipboy] Enabled = true`) - Replaces the Pip-Boy's world map with Fusion Map: same map, layers, search, pins and fast travel, with the Pip-Boy's own cursor and fast-travel checks. The local map tab is left as it is.
-* MOpens (`[Pipboy] MOpens = "fullscreen"`) - What M opens: `"fullscreen"` for the full-screen map, `"pipboy"` for the realtime Pip-Boy, `"standard"` for the game's own Pip-Boy. Overridden by Map Options â†’ M opens.
+* MOpens (`[Pipboy] MOpens = "fullscreen"`) - What M opens: `"fullscreen"` for the full-screen map, `"pipboy"` for the realtime Pip-Boy, `"standard"` for the game's own Pip-Boy. Overridden by Map Options → M opens.
 * LiveMap (`[LiveMap] Enabled = true`, `Pitch = 50`, `MinHeight = 20000`) - Worlds without a map image show the live world from above, and the Live style shows every world this way; `Pitch` is the camera tilt below the horizon (15 to 89) and `MinHeight` the closest the camera comes at full zoom, in game units (1000 or more). `false` keeps the offline terrain render.
 * Discovery (`[Discovery] SightRadius = 10000`, `DiscoverRadius = 2000`) - For proximity packs: markers within `SightRadius` show as sighted, within `DiscoverRadius` they are discovered, like Fallout 76. Game units.
-* DebugToggles (`[Debug] ShowDebugToggles = false`) - Shows the Show All and Fast Travel All overrides in Map Options and logs marker detail. Overridden by Map Options â†’ Advanced â†’ Show debug toggles.
+* DebugToggles (`[Debug] ShowDebugToggles = false`) - Shows the Show All and Fast Travel All overrides in Map Options and logs marker detail. Overridden by Map Options → Advanced → Show debug toggles.
 
 ## Map Options
 
@@ -220,9 +222,10 @@ invalid value reads as the default. Edit the file only with the game closed.
 **Gameplay**
 
 * Pause game while map is open (`Preferences.pauseGame = true`) - `false` keeps the world running behind the map.
-* Spend caps to fast travel (`Preferences.paidTravel = false`) - Up to 60 caps within a region, 150 to change regions; Travel Agent gives 30% off; free in a vertibird.
+* Spend caps to fast travel (`Preferences.paidTravel = false`, `travelCostMultiplier = 1.0`) - Up to 60 caps within a region, 150 to change regions; Travel Agent gives 30% off; free in a vertibird. The multiplier (1 to 10, in steps of 0.25) scales every fare, rounded up to whole caps, before Travel Agent's 30% comes off.
 * Fast travel from all interiors (`Preferences.travelFromAllInteriors = false`) - Fast travel from any interior, not only those marked for it; combat and the game's other limits still apply.
 * Fast travel in Survival (`Preferences.survivalFastTravel = false`) - Fast travel in Survival as on other difficulties, to any discovered location rather than only those Survival lists (Safe Travels and similar mods fill that list); combat, weight and the game's other limits still apply.
+* Instant fast travel (`Preferences.instantFastTravel = false`) - Fast travel takes no game time, from this map or the Pip-Boy's: the clock, Survival needs and timed effects stay as they were when you left, and the map shows no travel time.
 * Quest Vault Boys (`Preferences.questArt = true`) - Plays the quest's own Vault Boy animation, from your installed files, on its expanded card.
 * Quest list (`Preferences.questTab = "all"`, `questSort = "tracked"`) - The quest panel's tab (`all`, `main`, `side`, `misc`) and sort (`tracked`, `nearest`, `name`, `recent`), kept as you left them.
 * Workshops (`Preferences.workshopMode = "standard"`) - `expanded` adds supply balances, shortages and connections.

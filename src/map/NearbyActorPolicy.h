@@ -20,4 +20,10 @@ namespace fo76mm::nearby_actor {
         if (teammate || reaction == 2 || reaction == 3) return Relation::Friendly;
         return reaction == 1 ? Relation::Enemy : Relation::Neutral;
     }
+
+    // Enemies come from the compass alone: one the game has not detected is never given away.
+    inline bool Listed(bool onCompass, bool dead, bool hasLoot, Relation relation) {
+        if (dead) return hasLoot;
+        return onCompass || relation != Relation::Enemy;
+    }
 }

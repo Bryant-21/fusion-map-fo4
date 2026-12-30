@@ -8,7 +8,7 @@
 #include "map/ExplorationTrail.h"
 #include "map/EnemyLevel.h"
 #include "map/ExplorationFog.h"
-#include "map/Topography.h"
+#include "map/TerrainSource.h"
 
 #include <cstdint>
 #include <memory>
@@ -54,9 +54,20 @@ namespace fo76mm {
         };
         std::vector<Workshop> workshops;
         struct MapRef {
-            std::string id, title;
+            std::string id, title, image;
+            double left = 0, top = 0, right = 0, bottom = 0;
+            double u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+            topo::Request terrain{};
         };
         std::vector<MapRef> availableMaps;
+        // The generated country's known towns, in atlas cells with y growing south.
+        struct Town {
+            std::string name;
+            double x = 0, y = 0;
+            int size = 0;  // hamlet, town, city
+        };
+        std::vector<Town> towns;
+        double localX = 0, localY = 0;  // what turns the player's exterior coordinates into this map's
     };
 
     struct ConfigState {
@@ -87,8 +98,8 @@ namespace fo76mm {
     struct PreferencesState {
         bool friendly = true, neutral = true, enemies = true, companions = true, corpses = true, vendors = true, legendaryOnly = false, detectedOnly = false,
              alternateColors = false, clusters = true, legend = false, questMarkerPreview = true, paidTravel = false,
-             travelFromAllInteriors = false, survivalFastTravel = false, arrowQuestNames = false;
-        double actorRadius = 8192, textScale = 1.0, interfaceScale = 1.0;
+             travelFromAllInteriors = false, survivalFastTravel = false, instantFastTravel = false, arrowQuestNames = false;
+        double actorRadius = 8192, textScale = 1.0, interfaceScale = 1.0, travelCostMultiplier = 1.0;
         std::string colorblindPalette = "off";
         std::string uiColor = "hud", workshopMode = "standard";
         bool questArt = true;  // the quest's Vault Boy movie on its expanded card
@@ -115,6 +126,10 @@ namespace fo76mm {
         // NPC shapes: kMinimapActorShapes. Quest edge: "inside", "on" or "outside" the border.
         std::string minimapEnemyShape = "icon", minimapFriendlyShape = "icon", minimapCompanionShape = "icon", minimapQuestEdge = "inside";
         bool minimapSightOnly = false, minimapEnemiesInCombat = false;
+        // B21_Teams members, waiting and sent-home ones included, each with its portrait.
+        bool teamMap = true, teamMinimap = true;
+        // Fallout 4's four caravan traders at any distance on the full-screen map.
+        bool travelingVendors = false;
         // Map Options > Appearance, on every map: "" or "#RRGGBB", over the colorblind palette and color scheme.
         std::string iconEnemyColor, iconFriendlyColor, iconCompanionColor, iconQuestColor, iconPlayerColor;
         std::uint32_t locationCategories = view::AllLocationCategories, savedLocationCategories = view::AllLocationCategories;
@@ -153,6 +168,11 @@ namespace fo76mm {
     struct PlayerState {
         double px = 0, py = 0, deg = 0;
         bool show = false, combat = false;
+        double view = 0;  // the camera's heading (fusionhud::ViewYaw), which a third-person body need not face; `deg` is the body's
+        std::optional<std::pair<double, double>> region;
+        void PlaceInRegion(int offsetX, int offsetY, double x, double y) {
+            region.emplace(offsetX + x / 4096., -offsetY - y / 4096.);
+        }
         bool operator==(const PlayerState&) const = default;
     };
 

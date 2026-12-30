@@ -11,6 +11,8 @@ namespace fo76mm::travel_time {
         // `world` is the marker's worldspace, for markers with no attached cell. Empty when the game's numbers could
         // not be read, or when a vertibird would fly the player there instead.
         std::optional<double> Minutes(RE::TESObjectREFR& marker, RE::TESWorldSpace* world);
+        // Over open country, in units.
+        std::optional<double> Minutes(double distance);
 
     private:
         struct Route {
